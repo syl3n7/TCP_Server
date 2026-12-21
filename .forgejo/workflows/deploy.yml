@@ -1,0 +1,267 @@
+name: Deploy TCP Chat
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: linux-amd64
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Detect .NET target version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tfm="$(grep -oE '<TargetFramework>[^<]+' Server_.csproj | head -n1 | sed 's/.*>//' || true)"
+          major="$(printf '%s' "$tfm" | sed -nE 's/^net([0-9]+)\..*/\1/p')"
+          if [ -z "$major" ]; then major=8; fi
+          echo "DOTNET_VERSION=${major}.0.x" >> "$GITHUB_ENV"
+          echo "Using .NET SDK ${major}.0.x (TargetFramework=${tfm:-unknown})"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Publish server (self-contained linux-x64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf deploy
+          mkdir -p deploy
+
+          dotnet publish Server_.csproj -c Release -r linux-x64 --self-contained true -o deploy
+
+          asm="$(grep -oE '<AssemblyName>[^<]+' Server_.csproj | head -n1 | sed 's/.*>//' || true)"
+          if [ -z "$asm" ]; then asm="$(basename Server_.csproj .csproj)"; fi
+          if [ ! -f "deploy/$asm" ]; then
+            asm="$(find deploy -maxdepth 1 -type f -perm -u+x ! -name '*.py' ! -name '*.sh' -printf '%f\n' | head -n1)"
+          fi
+          if [ -z "$asm" ] || [ ! -f "deploy/$asm" ]; then
+            echo "Could not find published server executable" >&2
+            ls -la deploy >&2
+            exit 1
+          fi
+
+          chmod +x "deploy/$asm"
+          cp bridge.py index.html deploy/
+          printf 'SERVER_BIN=%s\n' "$asm" > deploy/runtime.env
+
+      - name: Test and deploy on the LXC
+        env:
+          DEPLOY_SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
+          DEPLOY_SSH_PORT: ${{ secrets.DEPLOY_SSH_PORT }}
+          DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
+          DEPLOY_SSH_PASSWORD: ${{ secrets.DEPLOY_SSH_PASSWORD }}
+          DB_CONFIG_JSON: ${{ secrets.DB_CONFIG_JSON }}
+          SERVER_CERT_PFX_B64: ${{ secrets.SERVER_CERT_PFX_B64 }}
+          TCP_PORT: ${{ secrets.TCP_PORT }}
+          LISTEN_PORT: ${{ secrets.LISTEN_PORT }}
+          LISTEN_HOST: ${{ secrets.LISTEN_HOST }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if ! command -v sshpass >/dev/null; then
+            if [[ "$(id -u)" != 0 ]] || ! command -v apt-get >/dev/null; then
+              printf 'Install sshpass in the Forgejo runner image, or use a root Debian/Ubuntu job container.\n' >&2
+              exit 1
+            fi
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends sshpass
+          fi
+
+          : "${DEPLOY_SSH_HOST:?Set DEPLOY_SSH_HOST}"
+          : "${DEPLOY_SSH_USER:?Set DEPLOY_SSH_USER}"
+          : "${DEPLOY_SSH_PASSWORD:?Set DEPLOY_SSH_PASSWORD}"
+
+          if [[ ! "$DEPLOY_SSH_HOST" =~ ^[A-Za-z0-9.-]+$ ]]; then
+            printf 'DEPLOY_SSH_HOST must be a hostname or IPv4 address.\n' >&2
+            exit 1
+          fi
+          if [[ ! "$DEPLOY_SSH_USER" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+            printf 'DEPLOY_SSH_USER contains unsupported characters.\n' >&2
+            exit 1
+          fi
+          DEPLOY_SSH_PORT="${DEPLOY_SSH_PORT:-22}"
+          if [[ ! "$DEPLOY_SSH_PORT" =~ ^[0-9]+$ ]] ||
+             (( DEPLOY_SSH_PORT < 1 || DEPLOY_SSH_PORT > 65535 )); then
+            printf 'DEPLOY_SSH_PORT must be between 1 and 65535.\n' >&2
+            exit 1
+          fi
+
+          TCP_PORT="${TCP_PORT:-8443}"
+          LISTEN_PORT="${LISTEN_PORT:-8765}"
+          LISTEN_HOST="${LISTEN_HOST:-0.0.0.0}"
+
+          for pair in "TCP_PORT:$TCP_PORT" "LISTEN_PORT:$LISTEN_PORT"; do
+            name="${pair%%:*}"
+            value="${pair#*:}"
+            if [[ ! "$value" =~ ^[0-9]+$ ]] || (( value < 1 || value > 65535 )); then
+              printf '%s must be between 1 and 65535.\n' "$name" >&2
+              exit 1
+            fi
+          done
+
+          if [[ ! "$LISTEN_HOST" =~ ^[A-Za-z0-9.:-]+$ ]]; then
+            printf 'LISTEN_HOST contains unsupported characters.\n' >&2
+            exit 1
+          fi
+
+          printf 'TCP_PORT=%s\nLISTEN_PORT=%s\nLISTEN_HOST=%s\n' \
+            "$TCP_PORT" "$LISTEN_PORT" "$LISTEN_HOST" >> deploy/runtime.env
+
+          command -v ssh >/dev/null || {
+            printf 'OpenSSH client is required on the Forgejo runner.\n' >&2
+            exit 1
+          }
+          command -v sshpass >/dev/null || {
+            printf 'sshpass is required on the Forgejo runner for password authentication.\n' >&2
+            exit 1
+          }
+          : "${RUNNER_TEMP:?Forgejo runner must set RUNNER_TEMP}"
+          password_file="$RUNNER_TEMP/tcp-chat-deploy-password"
+          known_hosts_file="$RUNNER_TEMP/tcp-chat-known-hosts"
+          trap 'rm -f -- "$password_file" "$known_hosts_file"' EXIT
+          if [[ "$DEPLOY_SSH_PASSWORD" == *$'\n'* || "$DEPLOY_SSH_PASSWORD" == *$'\r'* ]]; then
+            printf 'DEPLOY_SSH_PASSWORD must be a single line.\n' >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$DEPLOY_SSH_PASSWORD" > "$password_file"
+          unset DEPLOY_SSH_PASSWORD
+          : > "$known_hosts_file"
+          chmod 600 "$password_file" "$known_hosts_file"
+
+          target="$DEPLOY_SSH_USER@$DEPLOY_SSH_HOST"
+          ssh_target() {
+            sshpass -f "$password_file" ssh \
+              -p "$DEPLOY_SSH_PORT" \
+              -o StrictHostKeyChecking=accept-new \
+              -o UserKnownHostsFile="$known_hosts_file" \
+              -o PreferredAuthentications=password \
+              -o PubkeyAuthentication=no \
+              -o NumberOfPasswordPrompts=1 \
+              -o ConnectTimeout=10 \
+              "$target" "$@"
+          }
+
+          # Upload the built bundle (does not overwrite db_config.json / server_certificate.pfx)
+          tar -czf - -C deploy . |
+            ssh_target 'set -eu; mkdir -p "$HOME/tcp-chat"; tar -xzf - -C "$HOME/tcp-chat"'
+
+          # Optional: write secrets-provided config files
+          if [ -n "${DB_CONFIG_JSON:-}" ]; then
+            printf '%s\n' "$DB_CONFIG_JSON" |
+              ssh_target 'umask 077; mkdir -p "$HOME/tcp-chat"; cat > "$HOME/tcp-chat/db_config.json"'
+          fi
+          if [ -n "${SERVER_CERT_PFX_B64:-}" ]; then
+            printf '%s' "$SERVER_CERT_PFX_B64" | base64 -d |
+              ssh_target 'umask 077; mkdir -p "$HOME/tcp-chat"; cat > "$HOME/tcp-chat/server_certificate.pfx"'
+          fi
+
+          ssh_target 'bash -s' <<'REMOTE'
+          set -euo pipefail
+
+          APP_DIR="$HOME/tcp-chat"
+          cd "$APP_DIR"
+
+          [ -f db_config.json ] || { echo "Missing $APP_DIR/db_config.json. Set DB_CONFIG_JSON secret or copy it once to the LXC." >&2; exit 1; }
+          [ -f server_certificate.pfx ] || { echo "Missing $APP_DIR/server_certificate.pfx. Set SERVER_CERT_PFX_B64 secret or copy it once to the LXC." >&2; exit 1; }
+
+          [ -f runtime.env ] && . ./runtime.env
+          : "${SERVER_BIN:?runtime.env does not define SERVER_BIN}"
+          : "${TCP_PORT:=8443}"
+          : "${LISTEN_PORT:=8765}"
+          : "${LISTEN_HOST:=0.0.0.0}"
+
+          [ -x "$APP_DIR/$SERVER_BIN" ] || {
+            echo "Missing executable $APP_DIR/$SERVER_BIN" >&2
+            ls -la "$APP_DIR" >&2
+            exit 1
+          }
+          command -v python3 >/dev/null || { echo "python3 is required on the LXC" >&2; exit 1; }
+
+          SERVICE_USER="$(id -un)"
+
+          if [ "$(id -u)" -eq 0 ]; then
+            SUDO=""
+          elif sudo -n true 2>/dev/null; then
+            SUDO="sudo -n"
+          else
+            echo "Deploy user needs root or passwordless sudo (NOPASSWD) to install systemd units." >&2
+            exit 1
+          fi
+
+          cat > /tmp/tcp-server.service <<EOF
+          [Unit]
+          Description=TCP Chat server (syl3n7/TCP_Server)
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          Type=simple
+          User=$SERVICE_USER
+          Environment=HOME=$HOME
+          WorkingDirectory=$APP_DIR
+          ExecStart=$APP_DIR/$SERVER_BIN
+          Restart=always
+          RestartSec=3
+
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+
+          cat > /tmp/tcp-bridge.service <<EOF
+          [Unit]
+          Description=TCP Chat WebSocket bridge
+          After=network-online.target tcp-server.service
+          Wants=tcp-server.service
+
+          [Service]
+          Type=simple
+          User=$SERVICE_USER
+          Environment=HOME=$HOME
+          Environment=TCP_HOST=127.0.0.1
+          Environment=TCP_PORT=$TCP_PORT
+          Environment=LISTEN_HOST=$LISTEN_HOST
+          Environment=LISTEN_PORT=$LISTEN_PORT
+          Environment=PYTHONUNBUFFERED=1
+          WorkingDirectory=$APP_DIR
+          ExecStart=/usr/bin/python3 $APP_DIR/bridge.py
+          Restart=always
+          RestartSec=3
+
+          [Install]
+          WantedBy=multi-user.target
+          EOF
+
+          $SUDO install -m 0644 /tmp/tcp-server.service /etc/systemd/system/tcp-server.service
+          $SUDO install -m 0644 /tmp/tcp-bridge.service /etc/systemd/system/tcp-bridge.service
+          rm -f /tmp/tcp-server.service /tmp/tcp-bridge.service
+
+          $SUDO systemctl daemon-reload
+          $SUDO systemctl enable tcp-server.service tcp-bridge.service >/dev/null
+
+          $SUDO systemctl restart tcp-server.service
+          $SUDO systemctl restart tcp-bridge.service
+          sleep 2
+
+          if ! $SUDO systemctl is-active --quiet tcp-server.service; then
+            echo "tcp-server failed to start" >&2
+            $SUDO journalctl -u tcp-server.service -n 50 --no-pager >&2 || true
+            exit 1
+          fi
+          if ! $SUDO systemctl is-active --quiet tcp-bridge.service; then
+            echo "tcp-bridge failed to start" >&2
+            $SUDO journalctl -u tcp-bridge.service -n 50 --no-pager >&2 || true
+            exit 1
+          fi
+
+          echo "Deployed: server=$APP_DIR/$SERVER_BIN bridge=$LISTEN_HOST:$LISTEN_PORT -> 127.0.0.1:$TCP_PORT"
+          REMOTE

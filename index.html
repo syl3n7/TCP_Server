@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TCP Chat</title>
+<style>
+  :root {
+    --bg:#0f1117; --bg-elev:#161a23; --bg-input:#1d2230; --border:#29304a;
+    --text:#e6e9f0; --muted:#8b93a7; --accent:#6b8afd; --accent-2:#5a7af0;
+    --ok:#4ade80; --err:#f87171; --warn:#fbbf24; --radius:10px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{font-family:var(--sans);background:var(--bg);color:var(--text);
+       display:flex;flex-direction:column;overflow:hidden}
+  header{display:flex;align-items:center;gap:12px;padding:14px 20px;
+         background:var(--bg-elev);border-bottom:1px solid var(--border);flex-shrink:0}
+  header h1{margin:0;font-size:15px;font-weight:600}
+  .status{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--err);transition:background .2s,box-shadow .2s}
+  .dot.online{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+  .layout{flex:1;display:grid;grid-template-columns:300px 1fr;min-height:0}
+  aside{background:var(--bg-elev);border-right:1px solid var(--border);padding:18px;
+        overflow-y:auto;display:flex;flex-direction:column;gap:22px}
+  .section-title{font-size:11px;text-transform:uppercase;letter-spacing:.1em;
+                 color:var(--muted);font-weight:600;margin-bottom:10px}
+  label{display:block;font-size:12px;color:var(--muted);margin-bottom:5px}
+  input{width:100%;padding:10px 12px;background:var(--bg-input);border:1px solid var(--border);
+        border-radius:var(--radius);color:var(--text);font-size:13px;font-family:var(--sans);
+        outline:none;transition:border-color .15s,box-shadow .15s}
+  input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(107,138,253,.15)}
+  .field{margin-bottom:10px}
+  button{padding:10px 14px;background:var(--bg-input);border:1px solid var(--border);
+         border-radius:var(--radius);color:var(--text);font-size:13px;font-weight:500;
+         font-family:var(--sans);cursor:pointer;transition:border-color .15s,background .15s,transform .05s}
+  button:hover:not(:disabled){border-color:var(--accent)}
+  button:active:not(:disabled){transform:translateY(1px)}
+  button:disabled{opacity:.35;cursor:not-allowed}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.primary:hover:not(:disabled){background:var(--accent-2);border-color:var(--accent-2)}
+  button.ghost{background:transparent}
+  .btn-row{display:flex;gap:8px;margin-top:10px}
+  .btn-row button{flex:1}
+  .commands{display:flex;flex-direction:column;gap:6px}
+  .commands button{text-align:left;font-family:var(--mono);font-size:12px;padding:9px 12px;color:var(--muted)}
+  .commands button:hover:not(:disabled){color:var(--text)}
+  main{display:flex;flex-direction:column;min-height:0;min-width:0}
+  #log{flex:1;overflow-y:auto;padding:18px 22px;display:flex;flex-direction:column;gap:3px;
+       font-family:var(--mono);font-size:13px;line-height:1.55;scroll-behavior:smooth}
+  #log::-webkit-scrollbar{width:8px}
+  #log::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
+  .line{white-space:pre-wrap;word-wrap:break-word;animation:fadein .15s ease}
+  @keyframes fadein{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
+  .line.sys{color:var(--muted);font-style:italic}
+  .line.err{color:var(--err)}
+  .line.ok{color:var(--ok)}
+  .line.list{padding-left:14px;color:var(--muted)}
+  .line.msg{padding:1px 0}
+  .msg-room{color:var(--muted)}
+  .msg-user{color:var(--accent);font-weight:600}
+  .line.self .msg-user{color:var(--ok)}
+  .composer{display:flex;gap:10px;padding:12px 16px;background:var(--bg-elev);
+            border-top:1px solid var(--border);flex-shrink:0}
+  .composer input{flex:1;width:auto}
+  .composer button{padding:10px 20px}
+  @media (max-width:760px){
+    .layout{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+    aside{border-right:0;border-bottom:1px solid var(--border);padding:14px;gap:16px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>💬 TCP Chat</h1>
+  <div class="status">
+    <span id="statusText">Disconnected</span>
+    <span class="dot" id="dot"></span>
+  </div>
+</header>
+
+<div class="layout">
+  <aside>
+    <div>
+      <div class="section-title">Account</div>
+      <div class="field">
+        <label for="user">Username</label>
+        <input id="user" autocomplete="username">
+      </div>
+      <div class="field">
+        <label for="pass">Password</label>
+        <input id="pass" type="password" autocomplete="current-password">
+      </div>
+      <div class="btn-row">
+        <button class="primary" onclick="connect('login')">Login</button>
+        <button onclick="connect('register')">Register</button>
+      </div>
+      <div class="btn-row">
+        <button class="ghost" id="disconnectBtn" onclick="disconnect()" disabled>Disconnect</button>
+      </div>
+    </div>
+
+    <div>
+      <div class="section-title">Quick commands</div>
+      <div class="commands">
+        <button onclick="send('/list-rooms')">/list-rooms</button>
+        <button onclick="send('/users')">/users</button>
+        <button onclick="send('/help')">/help</button>
+      </div>
+    </div>
+  </aside>
+
+  <main>
+    <div id="log"></div>
+    <div class="composer">
+      <input id="msg" placeholder="Type a message or command…" autocomplete="off">
+      <button class="primary" onclick="sendMsg()">Send</button>
+    </div>
+  </main>
+</div>
+
+<script>
+let ws = null;
+let currentUser = '';
+let rxBuf = '';
+const log            = document.getElementById('log');
+const dot            = document.getElementById('dot');
+const statusText     = document.getElementById('statusText');
+const disconnectBtn  = document.getElementById('disconnectBtn');
+
+function setStatus(online) {
+  dot.classList.toggle('online', online);
+  statusText.textContent = online ? 'Connected' : 'Disconnected';
+  disconnectBtn.disabled = !online;
+}
+
+function appendLine(text, cls) {
+  const div = document.createElement('div');
+  div.className = 'line ' + (cls || '');
+  div.textContent = text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function renderChat(room, who, body) {
+  const div = document.createElement('div');
+  div.className = 'line msg';
+  if (who === 'Server') {
+    div.classList.add('sys');
+    div.textContent = `[${room}] ${body}`;
+  } else {
+    const r = document.createElement('span'); r.className = 'msg-room'; r.textContent = `[${room}] `;
+    const u = document.createElement('span'); u.className = 'msg-user'; u.textContent = who + ': ';
+    const b = document.createElement('span'); b.textContent = body;
+    div.append(r, u, b);
+    if (who === currentUser) div.classList.add('self');
+  }
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function renderLine(raw) {
+  const m = raw.match(/^\[([^\]]+)\]\s+([^:]+):\s(.*)$/s);
+  if (m) return renderChat(m[1], m[2], m[3]);
+
+  let cls = 'sys';
+  if (raw.startsWith('*')) cls = 'err';
+  else if (raw.startsWith('Registration successful') || raw.startsWith('Login successful') || raw.includes('joined the')) cls = 'ok';
+  else if (raw.startsWith('- ')) cls = 'list';
+  appendLine(raw, cls);
+}
+
+function appendMessage(chunk) {
+  rxBuf += chunk;
+  const parts = rxBuf.split('\n');
+  rxBuf = parts.pop();
+  for (const line of parts) {
+    if (line.trim() === '') continue;
+    renderLine(line);
+  }
+}
+
+function connect(mode) {
+  if (ws) ws.close();
+  const user = document.getElementById('user').value.trim();
+  const pass = document.getElementById('pass').value.trim();
+  if (!user || !pass) return appendLine('* username and password required', 'err');
+  if (user.includes(':') || pass.includes(':')) return appendLine("* ':' is not allowed", 'err');
+
+  currentUser = user;
+  log.innerHTML = '';
+
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  ws = new WebSocket(proto + location.host + '/ws');
+
+  ws.onopen = () => 
+  {
+    setStatus(true);
+    // First WS frame is the server command: /login user:pass (no newline)
+    ws.send('/' + mode + ' ' + user + ':' + pass);
+  };
+  ws.onmessage = e => appendMessage(e.data);
+  ws.onclose = () => 
+  {
+    if (rxBuf.trim()) { renderLine(rxBuf); rxBuf = ''; }
+    setStatus(false);
+    appendLine('* disconnected', 'sys');
+    ws = null;
+  };
+  ws.onerror   = () => appendLine('* websocket error', 'err');
+}
+
+function disconnect() { if (ws) ws.close(); }
+
+function send(text) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return appendLine('* not connected', 'err');
+  ws.send(text);
+}
+
+function sendMsg() {
+  const inp = document.getElementById('msg');
+  const t = inp.value.trim();
+  if (!t) return;
+  send(t);
+  inp.value = '';
+  inp.focus();
+}
+
+document.getElementById('msg').addEventListener('keydown', e => { if (e.key === 'Enter') sendMsg(); });
+document.getElementById('pass').addEventListener('keydown', e => { if (e.key === 'Enter') connect('login'); });
+</script>
+</body>
+</html>
