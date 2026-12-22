@@ -125,10 +125,10 @@
 let ws = null;
 let currentUser = '';
 let rxBuf = '';
-const log            = document.getElementById('log');
-const dot            = document.getElementById('dot');
-const statusText     = document.getElementById('statusText');
-const disconnectBtn  = document.getElementById('disconnectBtn');
+const log           = document.getElementById('log');
+const dot           = document.getElementById('dot');
+const statusText    = document.getElementById('statusText');
+const disconnectBtn = document.getElementById('disconnectBtn');
 
 function setStatus(online) {
   dot.classList.toggle('online', online);
@@ -164,7 +164,6 @@ function renderChat(room, who, body) {
 function renderLine(raw) {
   const m = raw.match(/^\[([^\]]+)\]\s+([^:]+):\s(.*)$/s);
   if (m) return renderChat(m[1], m[2], m[3]);
-
   let cls = 'sys';
   if (raw.startsWith('*')) cls = 'err';
   else if (raw.startsWith('Registration successful') || raw.startsWith('Login successful') || raw.includes('joined the')) cls = 'ok';
@@ -182,37 +181,66 @@ function appendMessage(chunk) {
   }
 }
 
+function flushRxBuf() {
+  if (rxBuf.trim()) { renderLine(rxBuf); rxBuf = ''; }
+}
+
 function connect(mode) {
-  if (ws) ws.close();
+  // Cleanly close any previous connection first.
+  if (ws) {
+    ws.onclose = null;   // detach so it can't fire stale state changes
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.close();
+    ws = null;
+  }
+  log.innerHTML = '';
+  rxBuf = '';
+
   const user = document.getElementById('user').value.trim();
   const pass = document.getElementById('pass').value.trim();
   if (!user || !pass) return appendLine('* username and password required', 'err');
   if (user.includes(':') || pass.includes(':')) return appendLine("* ':' is not allowed", 'err');
 
   currentUser = user;
-  log.innerHTML = '';
-
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-  ws = new WebSocket(proto + location.host + '/ws');
+  const thisWs = new WebSocket(proto + location.host + '/ws');
+  ws = thisWs;
 
-  ws.onopen = () => 
-  {
+  thisWs.onopen = () => {
+    if (ws !== thisWs) return;   // stale, a newer connect replaced us
     setStatus(true);
-    // First WS frame is the server command: /login user:pass (no newline)
-    ws.send('/' + mode + ' ' + user + ':' + pass);
+    thisWs.send('/' + mode + ' ' + user + ':' + pass);
   };
-  ws.onmessage = e => appendMessage(e.data);
-  ws.onclose = () => 
-  {
-    if (rxBuf.trim()) { renderLine(rxBuf); rxBuf = ''; }
+
+  thisWs.onmessage = e => {
+    if (ws !== thisWs) return;
+    appendMessage(e.data);
+  };
+
+  thisWs.onclose = () => {
+    if (ws !== thisWs) return;   // ← the critical guard
+    flushRxBuf();
     setStatus(false);
     appendLine('* disconnected', 'sys');
     ws = null;
   };
-  ws.onerror   = () => appendLine('* websocket error', 'err');
+
+  thisWs.onerror = () => {
+    if (ws !== thisWs) return;
+    appendLine('* websocket error', 'err');
+  };
 }
 
-function disconnect() { if (ws) ws.close(); }
+function disconnect() {
+  if (!ws) return;
+  ws.onclose = null;
+  ws.close();
+  ws = null;
+  flushRxBuf();
+  setStatus(false);
+  appendLine('* disconnected', 'sys');
+}
 
 function send(text) {
   if (!ws || ws.readyState !== WebSocket.OPEN) return appendLine('* not connected', 'err');
