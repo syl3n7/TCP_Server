@@ -26,126 +26,161 @@ class TCPServer
     private static bool synthTestRunning = false;
     private static int synthRunCounter = 0;
 
-    static void RunSynthTest(SslStream adminStream, string host, int port)
+    static void RunSynthTest(SslStream adminStream, string host, int port, SynthConfig cfg)
     {
-        const int TOTAL = 64;
-        const string PASSWORD = "synthpass";
         int runId = Interlocked.Increment(ref synthRunCounter);
         string runTag = $"{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}_{runId}";
-
-        var clients = new SyntheticClient[TOTAL];
+        var clients = new SyntheticClient[cfg.TotalClients];
         var sw = Stopwatch.StartNew();
         var sb = new StringBuilder();
+
         sb.AppendLine("=== SYNTH TEST ===");
-        sb.AppendLine($"run={runTag} target={host}:{port} clients={TOTAL}");
+        sb.AppendLine($"run={runTag} target={host}:{port}");
+        sb.AppendLine($"clients={cfg.TotalClients} phases=[{string.Join(",", cfg.PhaseRoomCounts)}] msgs_per_phase={cfg.MessagesPerPhase}");
+        sb.AppendLine("note: server rate limit is 30 msgs/min/client; high msgs x phases may throttle");
 
         try
         {
-            // ---------- connect all 64 in parallel ----------
-            Parallel.For(0, TOTAL, i =>
+            // ---------- connect all clients in parallel ----------
+            var connSw = Stopwatch.StartNew();
+            Parallel.For(0, cfg.TotalClients, i =>
             {
-                var c = new SyntheticClient($"synth_{runTag}_{i:D2}", PASSWORD);
-                if (c.ConnectAndAuth(host, port))
-                    clients[i] = c;
+                var c = new SyntheticClient($"synth_{runTag}_{i:D3}", "synthpass");
+                if (c.ConnectAndAuth(host, port)) clients[i] = c;
             });
+            connSw.Stop();
 
             int connected = 0;
-            foreach (var c in clients) if (c != null && c.Connected) connected++;
+            foreach (var c in clients) if (c?.Connected == true) connected++;
+            sb.AppendLine($"connect+auth: {connected}/{cfg.TotalClients} in {connSw.Elapsed.TotalSeconds:F2}s");
 
-            Thread.Sleep(1000); // let "has joined" broadcasts settle
+            Thread.Sleep(400); // let "has joined" broadcasts settle
 
-            // ---------- Phase 1: all 64 in 'general' ----------
-            int p1StartRecv = SnapshotRecv(clients);
-            int p1StartSent = SnapshotSent(clients);
-
-            Parallel.For(0, TOTAL, i =>
+            // ---------- run each phase ----------
+            for (int phaseIdx = 0; phaseIdx < cfg.PhaseRoomCounts.Length; phaseIdx++)
             {
-                var c = clients[i];
-                if (c != null && c.Connected)
-                    c.SendChat($"hello from {c.Name} in general");
-            });
-            Thread.Sleep(2000);
+                int roomCount = Math.Min(cfg.PhaseRoomCounts[phaseIdx], cfg.TotalClients);
+                bool isGeneral = (phaseIdx == 0 && roomCount == 1);
+                int perRoom = cfg.TotalClients / roomCount;
+                int remainder = cfg.TotalClients % roomCount;
 
-            int p1Recv = SnapshotRecv(clients) - p1StartRecv;
-            int p1Sent = SnapshotSent(clients) - p1StartSent;
-            sb.AppendLine($"[P1] general x {connected}  sent={p1Sent}  recv={p1Recv}  t={sw.Elapsed.TotalSeconds:F1}s");
+                var phaseSw = Stopwatch.StartNew();
+                int beforeRecv = SnapshotRecv(clients);
+                int beforeSent = SnapshotSent(clients);
 
-            // ---------- Phase 2: split into 2 rooms of 32 ----------
-            int p2StartRecv = SnapshotRecv(clients);
-            int p2StartSent = SnapshotSent(clients);
+                if (!isGeneral)
+                {
+                    string[] roomNames = new string[roomCount];
+                    for (int r = 0; r < roomCount; r++)
+                        roomNames[r] = $"synth_p{phaseIdx}_r{r}_{runTag}";
 
-            for (int g = 0; g < 2; g++)
-            {
-                string room = $"synth_r2_{g}_{runTag}";
-                int start = g * 32, end = start + 32;
-                if (clients[start] != null && clients[start].Connected)
-                    clients[start].Send($"/create-room {room}");
-                Thread.Sleep(150);
-                for (int i = start; i < end; i++)
-                    if (clients[i] != null && clients[i].Connected)
-                        clients[i].Send($"/join-room {room}");
+                    // create all rooms IN PARALLEL (one client per room)
+                    Parallel.For(0, roomCount, r =>
+                    {
+                        int creatorIdx = RoomStartIndex(r, perRoom, remainder);
+                        if (creatorIdx < cfg.TotalClients && clients[creatorIdx]?.Connected == true)
+                            clients[creatorIdx].Send($"/create-room {roomNames[r]}");
+                    });
+
+                    // wait until server state shows all rooms exist (poll, not sleep)
+                    var deadline = DateTime.UtcNow.AddSeconds(3);
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        bool allExist = true;
+                        lock (roomsLock)
+                        {
+                            for (int r = 0; r < roomCount; r++)
+                                if (!chatRooms.ContainsKey(roomNames[r].ToLower()))
+                                { allExist = false; break; }
+                        }
+                        if (allExist) break;
+                        Thread.Sleep(20);
+                    }
+
+                    // join all clients IN PARALLEL
+                    Parallel.For(0, cfg.TotalClients, i =>
+                    {
+                        var c = clients[i];
+                        if (c?.Connected != true) return;
+                        int roomIdx = RoomIndexForClient(i, perRoom, remainder, roomCount);
+                        c.Send($"/join-room {roomNames[roomIdx]}");
+                    });
+
+                    // wait until every room has its expected member count
+                    deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        bool allInPlace = true;
+                        lock (roomsLock)
+                        {
+                            for (int r = 0; r < roomCount; r++)
+                            {
+                                if (!chatRooms.TryGetValue(roomNames[r].ToLower(), out var room))
+                                { allInPlace = false; break; }
+                                int expected = perRoom + (r < remainder ? 1 : 0);
+                                if (room.Clients.Count != expected) { allInPlace = false; break; }
+                            }
+                        }
+                        if (allInPlace) break;
+                        Thread.Sleep(20);
+                    }
+
+                    // re-snapshot: join broadcasts don't count, but this is defensive
+                    beforeRecv = SnapshotRecv(clients);
+                    beforeSent = SnapshotSent(clients);
+                }
+
+                // send messages IN PARALLEL
+                int msgsPerPhase = cfg.MessagesPerPhase;
+                Parallel.For(0, cfg.TotalClients, i =>
+                {
+                    var c = clients[i];
+                    if (c?.Connected != true) return;
+                    for (int m = 0; m < msgsPerPhase; m++)
+                    {
+                        c.SendChat($"p{phaseIdx} m{m} from {c.Name}");
+                        if (msgsPerPhase > 1) Thread.Sleep(20); // tiny stagger to avoid a single TCP burst
+                    }
+                });
+
+                // wait until receive count stops growing (poll, not sleep)
+                WaitForSettle(clients, 400, 8000);
+
+                phaseSw.Stop();
+                int actualRecv = SnapshotRecv(clients) - beforeRecv;
+                int actualSent = SnapshotSent(clients) - beforeSent;
+
+                // theoretical expected receives (incl. self-echo): sum(room_size^2) * msgs
+                long expectedRecv = 0;
+                if (isGeneral)
+                    expectedRecv = (long)cfg.TotalClients * cfg.TotalClients * msgsPerPhase;
+                else
+                    for (int r = 0; r < roomCount; r++)
+                    {
+                        long size = perRoom + (r < remainder ? 1 : 0);
+                        expectedRecv += size * size * msgsPerPhase;
+                    }
+
+                string roomDesc = isGeneral ? "general" : $"{roomCount} rooms";
+                sb.AppendLine($"[P{phaseIdx + 1}] {roomDesc} x {cfg.TotalClients}  sent={actualSent}  recv={actualRecv}  exp={expectedRecv}  t={phaseSw.Elapsed.TotalSeconds:F2}s");
             }
-            Thread.Sleep(1200);
-
-            Parallel.For(0, TOTAL, i =>
-            {
-                var c = clients[i];
-                if (c != null && c.Connected)
-                    c.SendChat($"hello from {c.Name} in phase 2");
-            });
-            Thread.Sleep(2000);
-
-            int p2Recv = SnapshotRecv(clients) - p2StartRecv;
-            int p2Sent = SnapshotSent(clients) - p2StartSent;
-            sb.AppendLine($"[P2] 2 rooms x 32    sent={p2Sent}  recv={p2Recv}  t={sw.Elapsed.TotalSeconds:F1}s");
-
-            // ---------- Phase 3: split into 4 rooms of 16 ----------
-            int p3StartRecv = SnapshotRecv(clients);
-            int p3StartSent = SnapshotSent(clients);
-
-            for (int g = 0; g < 4; g++)
-            {
-                string room = $"synth_r3_{g}_{runTag}";
-                int start = g * 16, end = start + 16;
-                if (clients[start] != null && clients[start].Connected)
-                    clients[start].Send($"/create-room {room}");
-                Thread.Sleep(150);
-                for (int i = start; i < end; i++)
-                    if (clients[i] != null && clients[i].Connected)
-                        clients[i].Send($"/join-room {room}");
-            }
-            Thread.Sleep(1200);
-
-            Parallel.For(0, TOTAL, i =>
-            {
-                var c = clients[i];
-                if (c != null && c.Connected)
-                    c.SendChat($"hello from {c.Name} in phase 3");
-            });
-            Thread.Sleep(2000);
-
-            int p3Recv = SnapshotRecv(clients) - p3StartRecv;
-            int p3Sent = SnapshotSent(clients) - p3StartSent;
-            sb.AppendLine($"[P3] 4 rooms x 16    sent={p3Sent}  recv={p3Recv}  t={sw.Elapsed.TotalSeconds:F1}s");
 
             // ---------- summary ----------
             sw.Stop();
-            int totalRecv = SnapshotRecv(clients);
-            int totalSent = SnapshotSent(clients);
-            int totalErr = 0, minRecv = int.MaxValue, maxRecv = 0;
+            int totalErr = 0, minR = int.MaxValue, maxR = 0;
             foreach (var c in clients)
             {
                 if (c == null) continue;
                 totalErr += c.Errors;
-                if (c.ReceivedCount < minRecv) minRecv = c.ReceivedCount;
-                if (c.ReceivedCount > maxRecv) maxRecv = c.ReceivedCount;
+                int r = Volatile.Read(ref c.ReceivedCount);
+                if (r < minR) minR = r;
+                if (r > maxR) maxR = r;
             }
-            if (minRecv == int.MaxValue) minRecv = 0;
+            if (minR == int.MaxValue) minR = 0;
 
             sb.AppendLine("---");
-            sb.AppendLine($"duration={sw.Elapsed.TotalSeconds:F2}s  connected={connected}/{TOTAL}");
-            sb.AppendLine($"total_sent={totalSent}  total_recv={totalRecv}  errors={totalErr}");
-            sb.AppendLine($"per_client_recv  min={minRecv}  max={maxRecv}  avg={(connected > 0 ? (double)totalRecv / connected : 0):F1}");
+            sb.AppendLine($"duration={sw.Elapsed.TotalSeconds:F2}s  connected={connected}/{cfg.TotalClients}  errors={totalErr}");
+            sb.AppendLine($"per_client_recv  min={minR}  max={maxR}  avg={(connected > 0 ? (double)SnapshotRecv(clients) / connected : 0):F1}");
             sb.AppendLine("=== END SYNTH TEST ===");
         }
         catch (Exception ex)
@@ -159,232 +194,265 @@ class TCPServer
         }
 
         try { SendResponse(adminStream, sb.ToString()); }
-        catch { Console.WriteLine("[synth] report could not be delivered (admin gone?)"); }
+        catch { Console.WriteLine("[synth] report delivery failed"); }
+    }
+
+    static int RoomStartIndex(int roomIdx, int perRoom, int remainder)
+    {
+        int offset = 0;
+        for (int i = 0; i < roomIdx; i++) offset += perRoom + (i < remainder ? 1 : 0);
+        return offset;
+    }
+
+    static int RoomIndexForClient(int clientIdx, int perRoom, int remainder, int roomCount)
+    {
+        int offset = 0;
+        for (int r = 0; r < roomCount; r++)
+        {
+            int sz = perRoom + (r < remainder ? 1 : 0);
+            if (clientIdx < offset + sz) return r;
+            offset += sz;
+        }
+        return roomCount - 1;
+    }
+
+    static void WaitForSettle(SyntheticClient[] clients, int stableMs, int maxMs)
+    {
+        int lastSum = SnapshotRecv(clients);
+        var lastChange = DateTime.UtcNow;
+        var start = DateTime.UtcNow;
+        while ((DateTime.UtcNow - start).TotalMilliseconds < maxMs)
+        {
+            Thread.Sleep(50);
+            int curSum = SnapshotRecv(clients);
+            if (curSum != lastSum) { lastSum = curSum; lastChange = DateTime.UtcNow; }
+            else if ((DateTime.UtcNow - lastChange).TotalMilliseconds >= stableMs) return;
+        }
     }
 
     static int SnapshotRecv(SyntheticClient[] arr)
     {
         int sum = 0;
-        foreach (var c in arr) if (c != null) sum += c.ReceivedCount;
+        foreach (var c in arr) if (c != null) sum += Volatile.Read(ref c.ReceivedCount);
         return sum;
     }
 
     static int SnapshotSent(SyntheticClient[] arr)
     {
         int sum = 0;
-        foreach (var c in arr) if (c != null) sum += c.SentChatCount;
+        foreach (var c in arr) if (c != null) sum += Volatile.Read(ref c.SentChatCount);
         return sum;
     }
 
-    static void Main(string[] args)
+static void Main(string[] args)
+{
+    // Setup database connection
+    SetupDatabaseConfiguration();
+
+    // Initialize database and create tables if they don't exist
+    InitializeDatabase();
+
+    // Initialize the general chat room
+    lock (roomsLock)
     {
-        // Setup database connection
-        SetupDatabaseConfiguration();
-
-        // Initialize database and create tables if they don't exist
-        InitializeDatabase();
-
-        // Initialize the general chat room
-        lock (roomsLock)
-        {
-            chatRooms["general"] = new ChatRoom("general");
-            Console.WriteLine("Default 'general' room created");
-        }
-
-        // Load or create certificate
-        X509Certificate2 serverCertificate = GetServerCertificate();
-
-        int port = int.TryParse(Environment.GetEnvironmentVariable("TCP_PORT"), out int envPort) ? envPort : 8443;
-        TcpListener server = new TcpListener(IPAddress.Any, port);
-        server.Start();
-        Console.WriteLine($"Secure server started on port {port}\nWaiting for connections...");
-
-        while (true)
-        {
-            TcpClient client = server.AcceptTcpClient();
-            Console.WriteLine($"New connection from {((IPEndPoint)client.Client.RemoteEndPoint).ToString()}");
-
-            Thread clientThread = new Thread(new ParameterizedThreadStart(HandleSecureClient));
-            clientThread.Start(new SecureClientState { Client = client, Certificate = serverCertificate });
-        }
+        chatRooms["general"] = new ChatRoom("general");
+        Console.WriteLine("Default 'general' room created");
     }
 
-    // Method to set up the database configuration
-    static void SetupDatabaseConfiguration()
-    {
-        DbConfig config;
+    // Load or create certificate
+    X509Certificate2 serverCertificate = GetServerCertificate();
 
-        // Check if config file exists
-        if (File.Exists(configPath))
+    int port = int.TryParse(Environment.GetEnvironmentVariable("TCP_PORT"), out int envPort) ? envPort : 8443;
+    TcpListener server = new TcpListener(IPAddress.Any, port);
+    server.Start();
+    Console.WriteLine($"Secure server started on port {port}\nWaiting for connections...");
+
+    while (true)
+    {
+        TcpClient client = server.AcceptTcpClient();
+        Console.WriteLine($"New connection from {((IPEndPoint)client.Client.RemoteEndPoint).ToString()}");
+
+        Thread clientThread = new Thread(new ParameterizedThreadStart(HandleSecureClient));
+        clientThread.Start(new SecureClientState { Client = client, Certificate = serverCertificate });
+    }
+}
+
+// Method to set up the database configuration
+static void SetupDatabaseConfiguration()
+{
+    DbConfig config;
+
+    // Check if config file exists
+    if (File.Exists(configPath))
+    {
+        try
         {
-            try
-            {
-                // Load existing configuration
-                string jsonContent = File.ReadAllText(configPath);
-                config = JsonSerializer.Deserialize<DbConfig>(jsonContent);
-                Console.WriteLine("Database configuration loaded from file.");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Error loading configuration file: {ex.Message}");
-                config = GetConfigFromUser();
-                SaveConfigToFile(config);
-            }
+            // Load existing configuration
+            string jsonContent = File.ReadAllText(configPath);
+            config = JsonSerializer.Deserialize<DbConfig>(jsonContent);
+            Console.WriteLine("Database configuration loaded from file.");
         }
-        else
+        catch (Exception ex)
         {
-            // Configuration file doesn't exist, get from user
-            Console.WriteLine("No database configuration found. Please provide MariaDB connection details:");
+            Console.WriteLine($"Error loading configuration file: {ex.Message}");
             config = GetConfigFromUser();
             SaveConfigToFile(config);
         }
+    }
+    else
+    {
+        // Configuration file doesn't exist, get from user
+        Console.WriteLine("No database configuration found. Please provide MariaDB connection details:");
+        config = GetConfigFromUser();
+        SaveConfigToFile(config);
+    }
 
-        // Build connection string
-        connectionString = $"Server={config.Server};Port={config.Port};Database={config.Database};User ID={config.Username};Password={config.Password};";
+    // Build connection string
+    connectionString = $"Server={config.Server};Port={config.Port};Database={config.Database};User ID={config.Username};Password={config.Password};";
 
-        // Test connection
-        if (TestDatabaseConnection())
+    // Test connection
+    if (TestDatabaseConnection())
+    {
+        Console.WriteLine("Database connection successful!");
+    }
+    else
+    {
+        Console.WriteLine("Failed to connect to the database. Please check your configuration.");
+        Console.WriteLine("Would you like to reconfigure? (y/n)");
+        string response = Console.ReadLine()?.ToLower();
+        if (response == "y")
         {
-            Console.WriteLine("Database connection successful!");
+            // Let user reconfigure without deleting file first
+            config = GetConfigFromUser();
+            SaveConfigToFile(config);
+            // Test the new configuration
+            connectionString = $"Server={config.Server};Port={config.Port};Database={config.Database};User ID={config.Username};Password={config.Password};";
+            if (!TestDatabaseConnection())
+            {
+                Console.WriteLine("Still unable to connect. Please check your MariaDB server.");
+                Environment.Exit(1); // Exit application
+            }
         }
         else
         {
-            Console.WriteLine("Failed to connect to the database. Please check your configuration.");
-            Console.WriteLine("Would you like to reconfigure? (y/n)");
-            string response = Console.ReadLine()?.ToLower();
-            if (response == "y")
-            {
-                // Let user reconfigure without deleting file first
-                config = GetConfigFromUser();
-                SaveConfigToFile(config);
-                // Test the new configuration
-                connectionString = $"Server={config.Server};Port={config.Port};Database={config.Database};User ID={config.Username};Password={config.Password};";
-                if (!TestDatabaseConnection())
-                {
-                    Console.WriteLine("Still unable to connect. Please check your MariaDB server.");
-                    Environment.Exit(1); // Exit application
-                }
-            }
-            else
-            {
-                Console.WriteLine("Cannot continue without database connection. Exiting.");
-                Environment.Exit(1);
-            }
+            Console.WriteLine("Cannot continue without database connection. Exiting.");
+            Environment.Exit(1);
         }
     }
+}
 
-    // Method to get configuration details from user
-    static DbConfig GetConfigFromUser()
+// Method to get configuration details from user
+static DbConfig GetConfigFromUser()
+{
+    DbConfig config = new DbConfig();
+
+    Console.Write("Server address (default: localhost): ");
+    string server = Console.ReadLine();
+    config.Server = string.IsNullOrWhiteSpace(server) ? "localhost" : server;
+
+    Console.Write("Port (default: 3306): ");
+    string portStr = Console.ReadLine();
+    if (!int.TryParse(portStr, out int port) && !string.IsNullOrWhiteSpace(portStr))
     {
-        DbConfig config = new DbConfig();
+        port = 3306;
+    }
+    config.Port = string.IsNullOrWhiteSpace(portStr) ? 3306 : port;
 
-        Console.Write("Server address (default: localhost): ");
-        string server = Console.ReadLine();
-        config.Server = string.IsNullOrWhiteSpace(server) ? "localhost" : server;
-
-        Console.Write("Port (default: 3306): ");
-        string portStr = Console.ReadLine();
-        if (!int.TryParse(portStr, out int port) && !string.IsNullOrWhiteSpace(portStr))
-        {
-            port = 3306;
-        }
-        config.Port = string.IsNullOrWhiteSpace(portStr) ? 3306 : port;
-
-        Console.Write("Database name: ");
+    Console.Write("Database name: ");
+    config.Database = Console.ReadLine();
+    while (string.IsNullOrWhiteSpace(config.Database))
+    {
+        Console.Write("Database name cannot be empty. Please enter a database name: ");
         config.Database = Console.ReadLine();
-        while (string.IsNullOrWhiteSpace(config.Database))
-        {
-            Console.Write("Database name cannot be empty. Please enter a database name: ");
-            config.Database = Console.ReadLine();
-        }
+    }
 
-        Console.Write("Username: ");
+    Console.Write("Username: ");
+    config.Username = Console.ReadLine();
+    while (string.IsNullOrWhiteSpace(config.Username))
+    {
+        Console.Write("Username cannot be empty. Please enter a username: ");
         config.Username = Console.ReadLine();
-        while (string.IsNullOrWhiteSpace(config.Username))
-        {
-            Console.Write("Username cannot be empty. Please enter a username: ");
-            config.Username = Console.ReadLine();
-        }
-
-        Console.Write("Password: ");
-        config.Password = GetPasswordFromConsole();
-
-        return config;
     }
 
-    // Method to get password without displaying it
-    static string GetPasswordFromConsole()
+    Console.Write("Password: ");
+    config.Password = GetPasswordFromConsole();
+
+    return config;
+}
+
+// Method to get password without displaying it
+static string GetPasswordFromConsole()
+{
+    string password = "";
+    ConsoleKeyInfo key;
+
+    do
     {
-        string password = "";
-        ConsoleKeyInfo key;
+        key = Console.ReadKey(true);
 
-        do
+        // Ignore any control key like Ctrl or Alt
+        if (!char.IsControl(key.KeyChar))
         {
-            key = Console.ReadKey(true);
+            password += key.KeyChar;
+            Console.Write("*");
+        }
+        // Handle backspace
+        else if (key.Key == ConsoleKey.Backspace && password.Length > 0)
+        {
+            password = password.Substring(0, password.Length - 1);
+            Console.Write("\b \b");
+        }
+    } while (key.Key != ConsoleKey.Enter);
 
-            // Ignore any control key like Ctrl or Alt
-            if (!char.IsControl(key.KeyChar))
-            {
-                password += key.KeyChar;
-                Console.Write("*");
-            }
-            // Handle backspace
-            else if (key.Key == ConsoleKey.Backspace && password.Length > 0)
-            {
-                password = password.Substring(0, password.Length - 1);
-                Console.Write("\b \b");
-            }
-        } while (key.Key != ConsoleKey.Enter);
+    Console.WriteLine();
+    return password;
+}
 
-        Console.WriteLine();
-        return password;
+// Save configuration to file
+static void SaveConfigToFile(DbConfig config)
+{
+    try
+    {
+        var options = new JsonSerializerOptions { WriteIndented = true };
+        string jsonString = JsonSerializer.Serialize(config, options);
+        File.WriteAllText(configPath, jsonString);
+        Console.WriteLine($"Configuration saved to {configPath}");
     }
-
-    // Save configuration to file
-    static void SaveConfigToFile(DbConfig config)
+    catch (Exception ex)
     {
-        try
+        Console.WriteLine($"Error saving configuration: {ex.Message}");
+    }
+}
+
+// Test the database connection
+static bool TestDatabaseConnection()
+{
+    try
+    {
+        using (var connection = new MySqlConnection(connectionString))
         {
-            var options = new JsonSerializerOptions { WriteIndented = true };
-            string jsonString = JsonSerializer.Serialize(config, options);
-            File.WriteAllText(configPath, jsonString);
-            Console.WriteLine($"Configuration saved to {configPath}");
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error saving configuration: {ex.Message}");
+            connection.Open();
+            return true;
         }
     }
-
-    // Test the database connection
-    static bool TestDatabaseConnection()
+    catch (Exception ex)
     {
-        try
-        {
-            using (var connection = new MySqlConnection(connectionString))
-            {
-                connection.Open();
-                return true;
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Connection test failed: {ex.Message}");
-            return false;
-        }
+        Console.WriteLine($"Connection test failed: {ex.Message}");
+        return false;
     }
+}
 
-    // Add this method to create the database table
-    static void InitializeDatabase()
+// Add this method to create the database table
+static void InitializeDatabase()
+{
+    try
     {
-        try
+        using (var connection = new MySqlConnection(connectionString))
         {
-            using (var connection = new MySqlConnection(connectionString))
-            {
-                connection.Open();
+            connection.Open();
 
-                // Create users table if it doesn't exist
-                string createTableSql = @"
+            // Create users table if it doesn't exist
+            string createTableSql = @"
                     CREATE TABLE IF NOT EXISTS users (
                         id INT AUTO_INCREMENT PRIMARY KEY,
                         username VARCHAR(50) NOT NULL UNIQUE,
@@ -393,939 +461,959 @@ class TCPServer
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )";
 
-                using (var command = new MySqlCommand(createTableSql, connection))
-                {
-                    command.ExecuteNonQuery();
-                }
+            using (var command = new MySqlCommand(createTableSql, connection))
+            {
+                command.ExecuteNonQuery();
+            }
 
-                // Check if admin user exists, if not create it
-                string checkAdminSql = "SELECT COUNT(*) FROM users WHERE username = 'admin'";
-                using (var command = new MySqlCommand(checkAdminSql, connection))
+            // Check if admin user exists, if not create it
+            string checkAdminSql = "SELECT COUNT(*) FROM users WHERE username = 'admin'";
+            using (var command = new MySqlCommand(checkAdminSql, connection))
+            {
+                long adminCount = (long)command.ExecuteScalar();
+                if (adminCount == 0)
                 {
-                    long adminCount = (long)command.ExecuteScalar();
-                    if (adminCount == 0)
-                    {
-                        // Create default admin user
-                        string salt = GenerateSalt();
-                        string passwordHash = HashPassword("senha123", salt);
+                    // Create default admin user
+                    string salt = GenerateSalt();
+                    string passwordHash = HashPassword("senha123", salt);
 
-                        string insertAdminSql = @"
+                    string insertAdminSql = @"
                             INSERT INTO users (username, password_hash, salt)
                             VALUES (@username, @passwordHash, @salt)";
 
-                        using (var insertCommand = new MySqlCommand(insertAdminSql, connection))
-                        {
-                            insertCommand.Parameters.AddWithValue("@username", "admin");
-                            insertCommand.Parameters.AddWithValue("@passwordHash", passwordHash);
-                            insertCommand.Parameters.AddWithValue("@salt", salt);
-                            insertCommand.ExecuteNonQuery();
-                        }
-
-                        Console.WriteLine("Default admin user created");
-                    }
-                }
-
-                Console.WriteLine("Database initialization completed");
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Database initialization error: {ex.Message}");
-        }
-    }
-
-    // Generate a random salt for each user
-    static string GenerateSalt()
-    {
-        byte[] saltBytes = new byte[32];
-        using (var rng = RandomNumberGenerator.Create())
-        {
-            rng.GetBytes(saltBytes);
-        }
-        return Convert.ToBase64String(saltBytes);
-    }
-
-    // Update the password hashing to include salt
-    static string HashPassword(string password, string salt)
-    {
-        using (SHA256 sha256 = SHA256.Create())
-        {
-            byte[] bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(password + salt));
-            return BitConverter.ToString(bytes).Replace("-", "").ToLower();
-        }
-    }
-
-    // Replace ValidateUser with database version
-    static bool ValidateUserFromDatabase(string username, string password)
-    {
-        try
-        {
-            using (var connection = new MySqlConnection(connectionString))
-            {
-                connection.Open();
-                string sql = "SELECT password_hash, salt FROM users WHERE username = @username";
-
-                using (var command = new MySqlCommand(sql, connection))
-                {
-                    command.Parameters.AddWithValue("@username", username);
-
-                    using (var reader = command.ExecuteReader())
+                    using (var insertCommand = new MySqlCommand(insertAdminSql, connection))
                     {
-                        if (reader.Read())
-                        {
-                            string storedHash = reader.GetString("password_hash");
-                            string salt = reader.GetString("salt");
-                            string computedHash = HashPassword(password, salt);
-
-                            return storedHash == computedHash;
-                        }
+                        insertCommand.Parameters.AddWithValue("@username", "admin");
+                        insertCommand.Parameters.AddWithValue("@passwordHash", passwordHash);
+                        insertCommand.Parameters.AddWithValue("@salt", salt);
+                        insertCommand.ExecuteNonQuery();
                     }
+
+                    Console.WriteLine("Default admin user created");
                 }
             }
-            return false;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Database error in ValidateUserFromDatabase: {ex.Message}");
-            return false;
+
+            Console.WriteLine("Database initialization completed");
         }
     }
-
-    // Replace RegisterUser with database version
-    static bool RegisterUserToDatabase(string username, string password)
+    catch (Exception ex)
     {
-        try
-        {
-            using (var connection = new MySqlConnection(connectionString))
-            {
-                connection.Open();
+        Console.WriteLine($"Database initialization error: {ex.Message}");
+    }
+}
 
-                // Check if username already exists
-                string checkSql = "SELECT COUNT(*) FROM users WHERE username = @username";
-                using (var checkCommand = new MySqlCommand(checkSql, connection))
+// Generate a random salt for each user
+static string GenerateSalt()
+{
+    byte[] saltBytes = new byte[32];
+    using (var rng = RandomNumberGenerator.Create())
+    {
+        rng.GetBytes(saltBytes);
+    }
+    return Convert.ToBase64String(saltBytes);
+}
+
+// Update the password hashing to include salt
+static string HashPassword(string password, string salt)
+{
+    using (SHA256 sha256 = SHA256.Create())
+    {
+        byte[] bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(password + salt));
+        return BitConverter.ToString(bytes).Replace("-", "").ToLower();
+    }
+}
+
+// Replace ValidateUser with database version
+static bool ValidateUserFromDatabase(string username, string password)
+{
+    try
+    {
+        using (var connection = new MySqlConnection(connectionString))
+        {
+            connection.Open();
+            string sql = "SELECT password_hash, salt FROM users WHERE username = @username";
+
+            using (var command = new MySqlCommand(sql, connection))
+            {
+                command.Parameters.AddWithValue("@username", username);
+
+                using (var reader = command.ExecuteReader())
                 {
-                    checkCommand.Parameters.AddWithValue("@username", username);
-                    long userCount = (long)checkCommand.ExecuteScalar();
-                    if (userCount > 0)
+                    if (reader.Read())
                     {
-                        return false;
+                        string storedHash = reader.GetString("password_hash");
+                        string salt = reader.GetString("salt");
+                        string computedHash = HashPassword(password, salt);
+
+                        return storedHash == computedHash;
                     }
                 }
+            }
+        }
+        return false;
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"Database error in ValidateUserFromDatabase: {ex.Message}");
+        return false;
+    }
+}
 
-                // Username doesn't exist, create new user
-                string salt = GenerateSalt();
-                string passwordHash = HashPassword(password, salt);
+// Replace RegisterUser with database version
+static bool RegisterUserToDatabase(string username, string password)
+{
+    try
+    {
+        using (var connection = new MySqlConnection(connectionString))
+        {
+            connection.Open();
 
-                string insertSql = @"
+            // Check if username already exists
+            string checkSql = "SELECT COUNT(*) FROM users WHERE username = @username";
+            using (var checkCommand = new MySqlCommand(checkSql, connection))
+            {
+                checkCommand.Parameters.AddWithValue("@username", username);
+                long userCount = (long)checkCommand.ExecuteScalar();
+                if (userCount > 0)
+                {
+                    return false;
+                }
+            }
+
+            // Username doesn't exist, create new user
+            string salt = GenerateSalt();
+            string passwordHash = HashPassword(password, salt);
+
+            string insertSql = @"
                     INSERT INTO users (username, password_hash, salt)
                     VALUES (@username, @passwordHash, @salt)";
 
-                using (var command = new MySqlCommand(insertSql, connection))
-                {
-                    command.Parameters.AddWithValue("@username", username);
-                    command.Parameters.AddWithValue("@passwordHash", passwordHash);
-                    command.Parameters.AddWithValue("@salt", salt);
+            using (var command = new MySqlCommand(insertSql, connection))
+            {
+                command.Parameters.AddWithValue("@username", username);
+                command.Parameters.AddWithValue("@passwordHash", passwordHash);
+                command.Parameters.AddWithValue("@salt", salt);
 
-                    int rowsAffected = command.ExecuteNonQuery();
-                    return rowsAffected > 0;
-                }
+                int rowsAffected = command.ExecuteNonQuery();
+                return rowsAffected > 0;
             }
         }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Database error in RegisterUserToDatabase: {ex.Message}");
-            return false;
-        }
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"Database error in RegisterUserToDatabase: {ex.Message}");
+        return false;
+    }
+}
+
+// Send help message based on user role
+static void SendHelpMessage(SslStream stream, bool isAdmin)
+{
+    StringBuilder help = new StringBuilder();
+    help.AppendLine("Available commands:");
+    help.AppendLine("/help - Show this help message");
+    help.AppendLine("/logout or /quit - Disconnect from the server");
+    help.AppendLine("/create-room [roomName] - Create a new chat room");
+    help.AppendLine("/join-room [roomName] - Join an existing chat room");
+    help.AppendLine("/list-rooms - List all available chat rooms");
+    help.AppendLine("/dm [username] [message] - Send a direct message to a user");
+    help.AppendLine("/users - List users in your current room");
+
+    if (isAdmin)
+    {
+        help.AppendLine("\nAdmin commands:");
+        help.AppendLine("/kick [username] - Kick a user from the server");
+        help.AppendLine("/delete-room [roomName] - Delete a chat room");
+        help.AppendLine("/broadcast [message] - Broadcast message to all users");
+        help.AppendLine("/server-status - Show server statistics");
+        help.AppendLine("/ban [username] [minutes] - Ban a user for a specified number of minutes");
+        help.AppendLine("/synth-test [clients] [rooms_csv] [msgs] - Synthetic load test");
+        help.AppendLine("  e.g. /synth-test 128 1,2,4,8 5 - 128 clients, 4 phases, 5 msgs each");
     }
 
-    // Send help message based on user role
-    static void SendHelpMessage(SslStream stream, bool isAdmin)
+    SendResponse(stream, help.ToString());
+}
+
+// Create a new chat room
+static void CreateRoom(string roomName, ClientInfo clientInfo, SslStream stream)
+{
+    if (string.IsNullOrWhiteSpace(roomName) || roomName.Contains(" "))
     {
-        StringBuilder help = new StringBuilder();
-        help.AppendLine("Available commands:");
-        help.AppendLine("/help - Show this help message");
-        help.AppendLine("/logout or /quit - Disconnect from the server");
-        help.AppendLine("/create-room [roomName] - Create a new chat room");
-        help.AppendLine("/join-room [roomName] - Join an existing chat room");
-        help.AppendLine("/list-rooms - List all available chat rooms");
-        help.AppendLine("/dm [username] [message] - Send a direct message to a user");
-        help.AppendLine("/users - List users in your current room");
-
-        if (isAdmin)
-        {
-            help.AppendLine("\nAdmin commands:");
-            help.AppendLine("/kick [username] - Kick a user from the server");
-            help.AppendLine("/delete-room [roomName] - Delete a chat room");
-            help.AppendLine("/broadcast [message] - Broadcast message to all users");
-            help.AppendLine("/server-status - Show server statistics");
-            help.AppendLine("/ban [username] [minutes] - Ban a user for a specified number of minutes");
-            help.AppendLine("/synth-test - Run 64-client synthetic load test");
-        }
-
-        SendResponse(stream, help.ToString());
+        SendResponse(stream, "Room name cannot be empty or contain spaces.");
+        return;
     }
 
-    // Create a new chat room
-    static void CreateRoom(string roomName, ClientInfo clientInfo, SslStream stream)
+    lock (roomsLock)
     {
-        if (string.IsNullOrWhiteSpace(roomName) || roomName.Contains(" "))
+        if (chatRooms.ContainsKey(roomName.ToLower()))
         {
-            SendResponse(stream, "Room name cannot be empty or contain spaces.");
+            SendResponse(stream, $"Room '{roomName}' already exists.");
             return;
         }
 
-        lock (roomsLock)
-        {
-            if (chatRooms.ContainsKey(roomName.ToLower()))
-            {
-                SendResponse(stream, $"Room '{roomName}' already exists.");
-                return;
-            }
+        chatRooms[roomName.ToLower()] = new ChatRoom(roomName);
+        SendResponse(stream, $"Room '{roomName}' created successfully.");
+        Console.WriteLine($"Room '{roomName}' created by {clientInfo.Username}");
+    }
+}
 
-            chatRooms[roomName.ToLower()] = new ChatRoom(roomName);
-            SendResponse(stream, $"Room '{roomName}' created successfully.");
-            Console.WriteLine($"Room '{roomName}' created by {clientInfo.Username}");
+// Join an existing chat room
+static void JoinRoom(string roomName, ClientInfo clientInfo, SslStream stream)
+{
+    lock (roomsLock)
+    {
+        if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom targetRoom))
+        {
+            SendResponse(stream, $"Room '{roomName}' does not exist.");
+            return;
+        }
+
+        if (clientInfo.CurrentRoom != null)
+        {
+            // Announce departure from current room
+            clientInfo.CurrentRoom.BroadcastMessage("Server", $"{clientInfo.Username} has left the room.");
+            clientInfo.CurrentRoom.RemoveClient(clientInfo);
+        }
+
+        // Add to new room
+        targetRoom.AddClient(clientInfo);
+        clientInfo.CurrentRoom = targetRoom;
+
+        SendResponse(stream, $"You have joined the room '{roomName}'.");
+        targetRoom.BroadcastMessage("Server", $"{clientInfo.Username} has joined the room.");
+    }
+}
+
+// List all available chat rooms
+static void ListRooms(SslStream stream)
+{
+    StringBuilder roomList = new StringBuilder();
+    roomList.AppendLine("Available rooms:");
+
+    lock (roomsLock)
+    {
+        foreach (var room in chatRooms.Values)
+        {
+            roomList.AppendLine($"- {room.Name} ({room.Clients.Count} users)");
         }
     }
 
-    // Join an existing chat room
-    static void JoinRoom(string roomName, ClientInfo clientInfo, SslStream stream)
+    SendResponse(stream, roomList.ToString());
+}
+
+// Send a direct message to another user
+static void SendDirectMessage(string targetUsername, string message, ClientInfo sender, SslStream stream)
+{
+    ClientInfo recipient = null;
+
+    // Find the recipient across all rooms
+    lock (roomsLock)
     {
-        lock (roomsLock)
+        foreach (var room in chatRooms.Values)
         {
-            if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom targetRoom))
-            {
-                SendResponse(stream, $"Room '{roomName}' does not exist.");
-                return;
-            }
-
-            if (clientInfo.CurrentRoom != null)
-            {
-                // Announce departure from current room
-                clientInfo.CurrentRoom.BroadcastMessage("Server", $"{clientInfo.Username} has left the room.");
-                clientInfo.CurrentRoom.RemoveClient(clientInfo);
-            }
-
-            // Add to new room
-            targetRoom.AddClient(clientInfo);
-            clientInfo.CurrentRoom = targetRoom;
-
-            SendResponse(stream, $"You have joined the room '{roomName}'.");
-            targetRoom.BroadcastMessage("Server", $"{clientInfo.Username} has joined the room.");
+            recipient = room.Clients.FirstOrDefault(c => c.Username.Equals(targetUsername, StringComparison.OrdinalIgnoreCase));
+            if (recipient != null) break;
         }
     }
 
-    // List all available chat rooms
-    static void ListRooms(SslStream stream)
+    if (recipient == null)
     {
-        StringBuilder roomList = new StringBuilder();
-        roomList.AppendLine("Available rooms:");
+        SendResponse(stream, $"User '{targetUsername}' not found or not connected.");
+        return;
+    }
+
+    // Send message to recipient
+    try
+    {
+        TCPServer.SendResponse(recipient.Stream, $"[DM from {sender.Username}]: {message}");
+
+        // Confirmation to sender
+        SendResponse(stream, $"[DM to {targetUsername}]: {message}");
+        Console.WriteLine($"DM from {sender.Username} to {targetUsername}");
+    }
+    catch (Exception ex)
+    {
+        SendResponse(stream, $"Failed to send message to {targetUsername}: {ex.Message}");
+    }
+}
+
+// List users in the current room or all users if admin
+static void ListUsers(SslStream stream, bool isAdmin)
+{
+    StringBuilder userList = new StringBuilder();
+
+    if (isAdmin)
+    {
+        userList.AppendLine("All connected users (admin view):");
 
         lock (roomsLock)
         {
             foreach (var room in chatRooms.Values)
             {
-                roomList.AppendLine($"- {room.Name} ({room.Clients.Count} users)");
+                userList.AppendLine($"\nRoom: {room.Name}");
+                foreach (var client in room.Clients)
+                {
+                    userList.AppendLine($"- {client.Username} ({((IPEndPoint)client.Client.Client.RemoteEndPoint).ToString()})");
+                }
             }
         }
-
-        SendResponse(stream, roomList.ToString());
     }
-
-    // Send a direct message to another user
-    static void SendDirectMessage(string targetUsername, string message, ClientInfo sender, SslStream stream)
+    else
     {
-        ClientInfo recipient = null;
+        // For regular users, just show users in their current room
+        ClientInfo clientInfo = null;
 
-        // Find the recipient across all rooms
-        lock (roomsLock)
+        lock (clientLock)
         {
             foreach (var room in chatRooms.Values)
             {
-                recipient = room.Clients.FirstOrDefault(c => c.Username.Equals(targetUsername, StringComparison.OrdinalIgnoreCase));
-                if (recipient != null) break;
+                clientInfo = room.Clients.FirstOrDefault(c => c.Stream == stream);
+                if (clientInfo != null) break;
             }
         }
 
-        if (recipient == null)
+        if (clientInfo != null && clientInfo.CurrentRoom != null)
         {
-            SendResponse(stream, $"User '{targetUsername}' not found or not connected.");
-            return;
-        }
-
-        // Send message to recipient
-        try
-        {
-            TCPServer.SendResponse(recipient.Stream, $"[DM from {sender.Username}]: {message}");
-
-            // Confirmation to sender
-            SendResponse(stream, $"[DM to {targetUsername}]: {message}");
-            Console.WriteLine($"DM from {sender.Username} to {targetUsername}");
-        }
-        catch (Exception ex)
-        {
-            SendResponse(stream, $"Failed to send message to {targetUsername}: {ex.Message}");
-        }
-    }
-
-    // List users in the current room or all users if admin
-    static void ListUsers(SslStream stream, bool isAdmin)
-    {
-        StringBuilder userList = new StringBuilder();
-
-        if (isAdmin)
-        {
-            userList.AppendLine("All connected users (admin view):");
-
-            lock (roomsLock)
+            userList.AppendLine($"Users in room '{clientInfo.CurrentRoom.Name}':");
+            foreach (var client in clientInfo.CurrentRoom.Clients)
             {
-                foreach (var room in chatRooms.Values)
-                {
-                    userList.AppendLine($"\nRoom: {room.Name}");
-                    foreach (var client in room.Clients)
-                    {
-                        userList.AppendLine($"- {client.Username} ({((IPEndPoint)client.Client.Client.RemoteEndPoint).ToString()})");
-                    }
-                }
+                userList.AppendLine($"- {client.Username}");
             }
         }
         else
         {
-            // For regular users, just show users in their current room
-            ClientInfo clientInfo = null;
+            userList.AppendLine("Error: Could not determine your current room.");
+        }
+    }
 
-            lock (clientLock)
+    SendResponse(stream, userList.ToString());
+}
+
+// Admin command to kick a user
+static void KickUser(string username, SslStream stream)
+{
+    ClientInfo targetClient = null;
+
+    // Find the user across all rooms
+    lock (roomsLock)
+    {
+        foreach (var room in chatRooms.Values)
+        {
+            targetClient = room.Clients.FirstOrDefault(c =>
+                c.Username.Equals(username, StringComparison.OrdinalIgnoreCase));
+            if (targetClient != null) break;
+        }
+    }
+
+    if (targetClient == null)
+    {
+        SendResponse(stream, $"User '{username}' not found.");
+        return;
+    }
+
+    if (username.Equals("admin", StringComparison.OrdinalIgnoreCase))
+    {
+        SendResponse(stream, "Cannot kick the admin user.");
+        return;
+    }
+
+    try
+    {
+        // Notify the user they are being kicked
+        SendResponse(targetClient.Stream, "You have been kicked from the server by an administrator.");
+
+        // Force disconnect by closing the client
+        targetClient.Client.Close();
+
+        SendResponse(stream, $"User '{username}' has been kicked.");
+        Console.WriteLine($"User '{username}' has been kicked by admin.");
+    }
+    catch (Exception ex)
+    {
+        SendResponse(stream, $"Error kicking user: {ex.Message}");
+    }
+}
+
+// Admin command to delete a room
+static void DeleteRoom(string roomName, SslStream stream)
+{
+    if (roomName.Equals("general", StringComparison.OrdinalIgnoreCase))
+    {
+        SendResponse(stream, "Cannot delete the 'general' room.");
+        return;
+    }
+
+    lock (roomsLock)
+    {
+        if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom room))
+        {
+            SendResponse(stream, $"Room '{roomName}' does not exist.");
+            return;
+        }
+
+        // Move all users to general room
+        ChatRoom generalRoom = chatRooms["general"];
+        foreach (var client in room.Clients.ToList())
+        {
+            // Notify user
+            SendResponse(client.Stream, $"Room '{roomName}' has been deleted by an administrator. You've been moved to 'general'.");
+
+            // Move client
+            room.RemoveClient(client);
+            generalRoom.AddClient(client);
+            client.CurrentRoom = generalRoom;
+        }
+
+        // Remove room
+        chatRooms.Remove(roomName.ToLower());
+        SendResponse(stream, $"Room '{roomName}' deleted successfully and all users moved to 'general'.");
+        Console.WriteLine($"Room '{roomName}' deleted by admin");
+    }
+}
+
+// Admin command to broadcast to all users
+static void BroadcastGlobal(string message, SslStream stream)
+{
+    lock (roomsLock)
+    {
+        foreach (var room in chatRooms.Values)
+        {
+            foreach (var client in room.Clients.ToList())
             {
-                foreach (var room in chatRooms.Values)
+                try
                 {
-                    clientInfo = room.Clients.FirstOrDefault(c => c.Stream == stream);
-                    if (clientInfo != null) break;
+                    TCPServer.SendResponse(client.Stream, $"[ADMIN BROADCAST]: {message}");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Error broadcasting to {client.Username}: {ex.Message}");
                 }
             }
+        }
+    }
 
-            if (clientInfo != null && clientInfo.CurrentRoom != null)
+    SendResponse(stream, $"Broadcast sent: {message}");
+    Console.WriteLine($"Admin broadcast: {message}");
+}
+
+// Admin command to get server status
+static void SendServerStatus(SslStream stream)
+{
+    int totalUsers = 0;
+    StringBuilder status = new StringBuilder();
+    status.AppendLine("==== SERVER STATUS ====");
+
+    lock (roomsLock)
+    {
+        status.AppendLine($"Total rooms: {chatRooms.Count}");
+
+        foreach (var room in chatRooms)
+        {
+            totalUsers += room.Value.Clients.Count;
+        }
+
+        status.AppendLine($"Total connected users: {totalUsers}");
+        status.AppendLine("\nRoom details:");
+
+        foreach (var room in chatRooms)
+        {
+            status.AppendLine($"- {room.Key}: {room.Value.Clients.Count} users");
+        }
+    }
+
+    status.AppendLine("\nServer uptime: " + (DateTime.Now - Process.GetCurrentProcess().StartTime).ToString(@"dd\.hh\:mm\:ss"));
+    status.AppendLine("Memory usage: " + (Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024)) + " MB");
+
+    SendResponse(stream, status.ToString());
+}
+
+// Add this method
+static void LogMessage(string username, string roomName, string message)
+{
+    try
+    {
+        string logEntry = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} | {username} | {roomName} | {message}";
+        File.AppendAllText("chat_log.txt", logEntry + Environment.NewLine);
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"Error logging message: {ex.Message}");
+    }
+}
+
+// Implement the BanUser method
+static void BanUser(string username, int minutes, SslStream stream)
+{
+    if (username.Equals("admin", StringComparison.OrdinalIgnoreCase))
+    {
+        SendResponse(stream, "Cannot ban the admin user.");
+        return;
+    }
+
+    // Add to banned users list
+    lock (bannedUsers)
+    {
+        bannedUsers[username.ToLower()] = DateTime.Now.AddMinutes(minutes);
+    }
+
+    // Kick the user if they're online
+    KickUser(username, stream);
+
+    SendResponse(stream, $"User '{username}' has been banned for {minutes} minutes.");
+    Console.WriteLine($"User '{username}' has been banned for {minutes} minutes by admin.");
+}
+
+// Method to get or create a server certificate
+static X509Certificate2 GetServerCertificate()
+{
+    const string certificatePath = "server_certificate.pfx";
+    string certificatePassword = Environment.GetEnvironmentVariable("CERT_PASSWORD") ?? "securepassword";
+
+    if (File.Exists(certificatePath))
+    {
+        try
+        {
+            return new X509Certificate2(certificatePath, certificatePassword);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading existing certificate: {ex.Message}");
+            // Fall through to create a new one
+        }
+    }
+
+    Console.WriteLine("Creating new self-signed certificate...");
+
+    using (var rsa = RSA.Create(2048))
+    {
+        var request = new CertificateRequest(
+            "CN=ChatServer", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+
+        var certificate = request.CreateSelfSigned(
+            DateTimeOffset.Now,
+            DateTimeOffset.Now.AddYears(1));
+
+        File.WriteAllBytes(certificatePath,
+            certificate.Export(X509ContentType.Pfx, certificatePassword));
+
+        Console.WriteLine($"New self-signed certificate created at {certificatePath}");
+        return certificate;
+    }
+}
+
+static void HandleSecureClient(object state)
+{
+    var clientState = (SecureClientState)state;
+    TcpClient tcpClient = clientState.Client;
+    SslStream sslStream = null;
+    string username = null;
+    bool isAuthenticated = false;
+    ClientInfo clientInfo = null;
+
+    try
+    {
+        // Create the SSL stream
+        tcpClient.SendTimeout = 5000;   // a stalled client must not block broadcasts forever
+        sslStream = new SslStream(tcpClient.GetStream(), false);
+
+        // Authenticate as server
+        sslStream.AuthenticateAsServer(
+            clientState.Certificate,
+            clientCertificateRequired: false,
+            checkCertificateRevocation: true);
+
+        Console.WriteLine($"Secure connection established with {((IPEndPoint)tcpClient.Client.RemoteEndPoint).ToString()}");
+
+        // Send welcome message with authentication instructions
+        string welcomeMsg = "Welcome to Secure TCP server!\r\nPlease authenticate using:\r\n/login username:password\r\n/register username:password";
+        TCPServer.SendResponse(sslStream, welcomeMsg);
+
+        var reader = new MessageReader(sslStream);
+
+        // Authentication loop
+        while (!isAuthenticated)
+        {
+            string? message = reader.Next();
+            if (message == null) return; // Client disconnected
+
+            // Rest of authentication code remains the same but using sslStream instead of stream
+            if (message.StartsWith("/login "))
             {
-                userList.AppendLine($"Users in room '{clientInfo.CurrentRoom.Name}':");
-                foreach (var client in clientInfo.CurrentRoom.Clients)
+                string[] parts = message.Substring(7).Trim().Split(':');
+                if (parts.Length == 2)
                 {
-                    userList.AppendLine($"- {client.Username}");
+                    string user = parts[0];
+                    string password = parts[1];
+
+                    // Add this check in authentication
+                    lock (bannedUsers)
+                    {
+                        if (bannedUsers.TryGetValue(user.ToLower(), out DateTime banExpiry))
+                        {
+                            if (DateTime.Now < banExpiry)
+                            {
+                                TimeSpan remaining = banExpiry - DateTime.Now;
+                                string response = $"Your account is banned. Ban expires in {(int)remaining.TotalMinutes} minutes.";
+                                TCPServer.SendResponse(sslStream, response);
+                                return;
+                            }
+                            else
+                            {
+                                // Ban expired, remove from list
+                                bannedUsers.Remove(user.ToLower());
+                            }
+                        }
+                    }
+
+                    if (ValidateUserFromDatabase(user, password))
+                    {
+                        isAuthenticated = true;
+                        username = user;
+
+                        // Add to general room
+                        lock (roomsLock)
+                        {
+                            ChatRoom generalRoom = chatRooms["general"];
+                            clientInfo = new ClientInfo(tcpClient, sslStream, username, generalRoom);
+                            generalRoom.AddClient(clientInfo);
+                        }
+
+                        string response = "Login successful! You have joined the 'general' room. You can now chat.";
+                        TCPServer.SendResponse(sslStream, response);
+                    }
+                    else
+                    {
+                        string response = "Authentication failed. Try again.";
+                        TCPServer.SendResponse(sslStream, response);
+                    }
+                }
+            }
+            else if (message.StartsWith("/register "))
+            {
+                string[] parts = message.Substring(10).Trim().Split(':');
+                if (parts.Length == 2)
+                {
+                    string user = parts[0];
+                    string password = parts[1];
+
+                    if (RegisterUserToDatabase(user, password))
+                    {
+                        isAuthenticated = true;
+                        username = user;
+
+                        // Add to general room
+                        lock (roomsLock)
+                        {
+                            ChatRoom generalRoom = chatRooms["general"];
+                            clientInfo = new ClientInfo(tcpClient, sslStream, username, generalRoom);
+                            generalRoom.AddClient(clientInfo);
+                        }
+
+                        string response = "Registration successful! You have joined the 'general' room. You can now chat.";
+                        TCPServer.SendResponse(sslStream, response);
+                    }
+                    else
+                    {
+                        string response = "Registration failed. Username may already exist.";
+                        TCPServer.SendResponse(sslStream, response);
+                    }
                 }
             }
             else
             {
-                userList.AppendLine("Error: Could not determine your current room.");
+                string response = "Invalid command. Use '/login username:password' or '/register username:password'";
+                TCPServer.SendResponse(sslStream, response);
             }
         }
 
-        SendResponse(stream, userList.ToString());
-    }
-
-    // Admin command to kick a user
-    static void KickUser(string username, SslStream stream)
-    {
-        ClientInfo targetClient = null;
-
-        // Find the user across all rooms
-        lock (roomsLock)
+        // Add to client list only after authentication
+        lock (clientLock)
         {
-            foreach (var room in chatRooms.Values)
+            clients.Add(tcpClient);
+        }
+        Console.WriteLine($"Client {username} authenticated and joined general room. Total clients: {clients.Count}");
+
+        // Announce new user to the room
+        clientInfo.CurrentRoom.BroadcastMessage("Server", $"{username} has joined the room.");
+
+        // Regular communication after authentication
+        while (true)
+        {
+            string? message = reader.Next();
+            if (message == null) break; // Client disconnected
+
+            Console.WriteLine($"Received from {username} in room '{clientInfo.CurrentRoom.Name}': {message}");
+
+            // Add this check before processing messages
+            const int MAX_MESSAGES_PER_MINUTE = 30;
+            const int RATE_LIMIT_RESET_SECONDS = 60;
+
+            if ((DateTime.Now - clientInfo.LastMessageTime).TotalSeconds > RATE_LIMIT_RESET_SECONDS)
             {
-                targetClient = room.Clients.FirstOrDefault(c =>
-                    c.Username.Equals(username, StringComparison.OrdinalIgnoreCase));
-                if (targetClient != null) break;
+                clientInfo.MessageCount = 0;
+                clientInfo.LastMessageTime = DateTime.Now;
             }
-        }
-
-        if (targetClient == null)
-        {
-            SendResponse(stream, $"User '{username}' not found.");
-            return;
-        }
-
-        if (username.Equals("admin", StringComparison.OrdinalIgnoreCase))
-        {
-            SendResponse(stream, "Cannot kick the admin user.");
-            return;
-        }
-
-        try
-        {
-            // Notify the user they are being kicked
-            SendResponse(targetClient.Stream, "You have been kicked from the server by an administrator.");
-
-            // Force disconnect by closing the client
-            targetClient.Client.Close();
-
-            SendResponse(stream, $"User '{username}' has been kicked.");
-            Console.WriteLine($"User '{username}' has been kicked by admin.");
-        }
-        catch (Exception ex)
-        {
-            SendResponse(stream, $"Error kicking user: {ex.Message}");
-        }
-    }
-
-    // Admin command to delete a room
-    static void DeleteRoom(string roomName, SslStream stream)
-    {
-        if (roomName.Equals("general", StringComparison.OrdinalIgnoreCase))
-        {
-            SendResponse(stream, "Cannot delete the 'general' room.");
-            return;
-        }
-
-        lock (roomsLock)
-        {
-            if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom room))
+            else
             {
-                SendResponse(stream, $"Room '{roomName}' does not exist.");
-                return;
-            }
-
-            // Move all users to general room
-            ChatRoom generalRoom = chatRooms["general"];
-            foreach (var client in room.Clients.ToList())
-            {
-                // Notify user
-                SendResponse(client.Stream, $"Room '{roomName}' has been deleted by an administrator. You've been moved to 'general'.");
-
-                // Move client
-                room.RemoveClient(client);
-                generalRoom.AddClient(client);
-                client.CurrentRoom = generalRoom;
-            }
-
-            // Remove room
-            chatRooms.Remove(roomName.ToLower());
-            SendResponse(stream, $"Room '{roomName}' deleted successfully and all users moved to 'general'.");
-            Console.WriteLine($"Room '{roomName}' deleted by admin");
-        }
-    }
-
-    // Admin command to broadcast to all users
-    static void BroadcastGlobal(string message, SslStream stream)
-    {
-        lock (roomsLock)
-        {
-            foreach (var room in chatRooms.Values)
-            {
-                foreach (var client in room.Clients.ToList())
+                clientInfo.MessageCount++;
+                if (clientInfo.MessageCount > MAX_MESSAGES_PER_MINUTE)
                 {
-                    try
-                    {
-                        TCPServer.SendResponse(client.Stream, $"[ADMIN BROADCAST]: {message}");
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"Error broadcasting to {client.Username}: {ex.Message}");
-                    }
+                    SendResponse(sslStream, "Rate limit exceeded. Please slow down.");
+                    continue; // Skip processing this message
                 }
             }
-        }
 
-        SendResponse(stream, $"Broadcast sent: {message}");
-        Console.WriteLine($"Admin broadcast: {message}");
-    }
+            // Log the message
+            LogMessage(clientInfo.Username, clientInfo.CurrentRoom.Name, message);
 
-    // Admin command to get server status
-    static void SendServerStatus(SslStream stream)
-    {
-        int totalUsers = 0;
-        StringBuilder status = new StringBuilder();
-        status.AppendLine("==== SERVER STATUS ====");
-
-        lock (roomsLock)
-        {
-            status.AppendLine($"Total rooms: {chatRooms.Count}");
-
-            foreach (var room in chatRooms)
+            // Check if message is a command
+            if (message.StartsWith("/"))
             {
-                totalUsers += room.Value.Clients.Count;
-            }
+                string[] commandParts = message.Trim().Split(' ', 2);
+                string command = commandParts[0].ToLower();
+                string parameter = commandParts.Length > 1 ? commandParts[1] : string.Empty;
 
-            status.AppendLine($"Total connected users: {totalUsers}");
-            status.AppendLine("\nRoom details:");
-
-            foreach (var room in chatRooms)
-            {
-                status.AppendLine($"- {room.Key}: {room.Value.Clients.Count} users");
-            }
-        }
-
-        status.AppendLine("\nServer uptime: " + (DateTime.Now - Process.GetCurrentProcess().StartTime).ToString(@"dd\.hh\:mm\:ss"));
-        status.AppendLine("Memory usage: " + (Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024)) + " MB");
-
-        SendResponse(stream, status.ToString());
-    }
-
-    // Add this method
-    static void LogMessage(string username, string roomName, string message)
-    {
-        try
-        {
-            string logEntry = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} | {username} | {roomName} | {message}";
-            File.AppendAllText("chat_log.txt", logEntry + Environment.NewLine);
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error logging message: {ex.Message}");
-        }
-    }
-
-    // Implement the BanUser method
-    static void BanUser(string username, int minutes, SslStream stream)
-    {
-        if (username.Equals("admin", StringComparison.OrdinalIgnoreCase))
-        {
-            SendResponse(stream, "Cannot ban the admin user.");
-            return;
-        }
-
-        // Add to banned users list
-        lock (bannedUsers)
-        {
-            bannedUsers[username.ToLower()] = DateTime.Now.AddMinutes(minutes);
-        }
-
-        // Kick the user if they're online
-        KickUser(username, stream);
-
-        SendResponse(stream, $"User '{username}' has been banned for {minutes} minutes.");
-        Console.WriteLine($"User '{username}' has been banned for {minutes} minutes by admin.");
-    }
-
-    // Method to get or create a server certificate
-    static X509Certificate2 GetServerCertificate()
-    {
-        const string certificatePath = "server_certificate.pfx";
-        string certificatePassword = Environment.GetEnvironmentVariable("CERT_PASSWORD") ?? "securepassword";
-
-        if (File.Exists(certificatePath))
-        {
-            try
-            {
-                return new X509Certificate2(certificatePath, certificatePassword);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Error loading existing certificate: {ex.Message}");
-                // Fall through to create a new one
-            }
-        }
-
-        Console.WriteLine("Creating new self-signed certificate...");
-
-        using (var rsa = RSA.Create(2048))
-        {
-            var request = new CertificateRequest(
-                "CN=ChatServer", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-
-            var certificate = request.CreateSelfSigned(
-                DateTimeOffset.Now,
-                DateTimeOffset.Now.AddYears(1));
-
-            File.WriteAllBytes(certificatePath,
-                certificate.Export(X509ContentType.Pfx, certificatePassword));
-
-            Console.WriteLine($"New self-signed certificate created at {certificatePath}");
-            return certificate;
-        }
-    }
-
-    static void HandleSecureClient(object state)
-    {
-        var clientState = (SecureClientState)state;
-        TcpClient tcpClient = clientState.Client;
-        SslStream sslStream = null;
-        string username = null;
-        bool isAuthenticated = false;
-        ClientInfo clientInfo = null;
-
-        try
-        {
-            // Create the SSL stream
-            tcpClient.SendTimeout = 5000;   // a stalled client must not block broadcasts forever
-            sslStream = new SslStream(tcpClient.GetStream(), false);
-
-            // Authenticate as server
-            sslStream.AuthenticateAsServer(
-                clientState.Certificate,
-                clientCertificateRequired: false,
-                checkCertificateRevocation: true);
-
-            Console.WriteLine($"Secure connection established with {((IPEndPoint)tcpClient.Client.RemoteEndPoint).ToString()}");
-
-            // Send welcome message with authentication instructions
-            string welcomeMsg = "Welcome to Secure TCP server!\r\nPlease authenticate using:\r\n/login username:password\r\n/register username:password";
-            TCPServer.SendResponse(sslStream, welcomeMsg);
-
-            var reader = new MessageReader(sslStream);
-
-            // Authentication loop
-            while (!isAuthenticated)
-            {
-                string? message = reader.Next();
-                if (message == null) return; // Client disconnected
-
-                // Rest of authentication code remains the same but using sslStream instead of stream
-                if (message.StartsWith("/login "))
+                switch (command)
                 {
-                    string[] parts = message.Substring(7).Trim().Split(':');
-                    if (parts.Length == 2)
-                    {
-                        string user = parts[0];
-                        string password = parts[1];
-
-                        // Add this check in authentication
-                        lock (bannedUsers)
+                    case "/synth-test":
+                        if (username != "admin")
                         {
-                            if (bannedUsers.TryGetValue(user.ToLower(), out DateTime banExpiry))
-                            {
-                                if (DateTime.Now < banExpiry)
-                                {
-                                    TimeSpan remaining = banExpiry - DateTime.Now;
-                                    string response = $"Your account is banned. Ban expires in {(int)remaining.TotalMinutes} minutes.";
-                                    TCPServer.SendResponse(sslStream, response);
-                                    return;
-                                }
-                                else
-                                {
-                                    // Ban expired, remove from list
-                                    bannedUsers.Remove(user.ToLower());
-                                }
-                            }
+                            SendResponse(sslStream, "Permission denied: Admin access required");
+                            break;
                         }
 
-                        if (ValidateUserFromDatabase(user, password))
+                        var cfg = new SynthConfig();
                         {
-                            isAuthenticated = true;
-                            username = user;
+                            var args = parameter.Length > 0
+                                ? parameter.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                                : Array.Empty<string>();
 
-                            // Add to general room
-                            lock (roomsLock)
+                            if (args.Length >= 1 && int.TryParse(args[0], out int n) && n > 0 && n <= 500)
+                                cfg.TotalClients = n;
+
+                            if (args.Length >= 2)
                             {
-                                ChatRoom generalRoom = chatRooms["general"];
-                                clientInfo = new ClientInfo(tcpClient, sslStream, username, generalRoom);
-                                generalRoom.AddClient(clientInfo);
+                                var counts = new List<int>();
+                                foreach (var p in args[1].Split(','))
+                                    if (int.TryParse(p, out int rc) && rc > 0) counts.Add(rc);
+                                if (counts.Count > 0) cfg.PhaseRoomCounts = counts.ToArray();
                             }
 
-                            string response = "Login successful! You have joined the 'general' room. You can now chat.";
-                            TCPServer.SendResponse(sslStream, response);
+                            if (args.Length >= 3 && int.TryParse(args[2], out int mp) && mp > 0 && mp <= 100)
+                                cfg.MessagesPerPhase = mp;
                         }
+
+                        bool started = false;
+                        lock (synthTestLock)
+                        {
+                            if (!synthTestRunning) { synthTestRunning = true; started = true; }
+                        }
+                        if (!started) { SendResponse(sslStream, "Synth test already running."); break; }
+
+                        int synthPort = int.TryParse(Environment.GetEnvironmentVariable("TCP_PORT"), out int sp) ? sp : 8443;
+                        SendResponse(sslStream,
+                            $"Starting synth test: {cfg.TotalClients} clients, phases=[{string.Join(",", cfg.PhaseRoomCounts)}], {cfg.MessagesPerPhase} msg/phase");
+
+                        SslStream adminCapture = sslStream;
+                        var cfgCapture = cfg;
+                        new Thread(() =>
+                        {
+                            try { RunSynthTest(adminCapture, "127.0.0.1", synthPort, cfgCapture); }
+                            catch (Exception ex) { Console.WriteLine($"[synth] fatal: {ex}"); }
+                            finally { lock (synthTestLock) synthTestRunning = false; }
+                        })
+                        { IsBackground = true, Name = "synth-test" }.Start();
+                        break;
+                    case "/help":
+                        SendHelpMessage(sslStream, username == "admin");
+                        break;
+
+                    case "/quit":
+                    case "/logout":
+                        string logoutResponse = "Logging out. Goodbye!";
+                        TCPServer.SendResponse(sslStream, logoutResponse);
+                        return; // This will exit the method and trigger the finally block
+
+                    case "/create-room":
+                        if (!string.IsNullOrWhiteSpace(parameter))
+                            CreateRoom(parameter, clientInfo, sslStream);
                         else
-                        {
-                            string response = "Authentication failed. Try again.";
-                            TCPServer.SendResponse(sslStream, response);
-                        }
-                    }
-                }
-                else if (message.StartsWith("/register "))
-                {
-                    string[] parts = message.Substring(10).Trim().Split(':');
-                    if (parts.Length == 2)
-                    {
-                        string user = parts[0];
-                        string password = parts[1];
+                            SendResponse(sslStream, "Usage: /create-room roomName");
+                        break;
 
-                        if (RegisterUserToDatabase(user, password))
-                        {
-                            isAuthenticated = true;
-                            username = user;
-
-                            // Add to general room
-                            lock (roomsLock)
-                            {
-                                ChatRoom generalRoom = chatRooms["general"];
-                                clientInfo = new ClientInfo(tcpClient, sslStream, username, generalRoom);
-                                generalRoom.AddClient(clientInfo);
-                            }
-
-                            string response = "Registration successful! You have joined the 'general' room. You can now chat.";
-                            TCPServer.SendResponse(sslStream, response);
-                        }
+                    case "/join-room":
+                        if (!string.IsNullOrWhiteSpace(parameter))
+                            JoinRoom(parameter, clientInfo, sslStream);
                         else
+                            SendResponse(sslStream, "Usage: /join-room roomName");
+                        break;
+
+                    case "/list-rooms":
+                        ListRooms(sslStream);
+                        break;
+
+                    case "/dm":
+                        if (string.IsNullOrWhiteSpace(parameter))
                         {
-                            string response = "Registration failed. Username may already exist.";
-                            TCPServer.SendResponse(sslStream, response);
+                            SendResponse(sslStream, "Usage: /dm username message");
+                            break;
                         }
-                    }
-                }
-                else
-                {
-                    string response = "Invalid command. Use '/login username:password' or '/register username:password'";
-                    TCPServer.SendResponse(sslStream, response);
+
+                        string[] dmParts = parameter.Split(' ', 2);
+                        if (dmParts.Length < 2 || string.IsNullOrWhiteSpace(dmParts[0]) || string.IsNullOrWhiteSpace(dmParts[1]))
+                        {
+                            SendResponse(sslStream, "Usage: /dm username message");
+                            break;
+                        }
+
+                        SendDirectMessage(dmParts[0], dmParts[1], clientInfo, sslStream);
+                        break;
+
+                    case "/users":
+                        ListUsers(sslStream, username == "admin");
+                        break;
+
+                    // Admin-only commands
+                    case "/kick":
+                        if (username != "admin")
+                        {
+                            SendResponse(sslStream, "Permission denied: Admin access required");
+                            break;
+                        }
+
+                        if (string.IsNullOrWhiteSpace(parameter))
+                        {
+                            SendResponse(sslStream, "Usage: /kick username");
+                            break;
+                        }
+
+                        KickUser(parameter, sslStream);
+                        break;
+
+                    case "/delete-room":
+                        if (username != "admin")
+                        {
+                            SendResponse(sslStream, "Permission denied: Admin access required");
+                            break;
+                        }
+
+                        if (string.IsNullOrWhiteSpace(parameter))
+                        {
+                            SendResponse(sslStream, "Usage: /delete-room roomName");
+                            break;
+                        }
+
+                        DeleteRoom(parameter, sslStream);
+                        break;
+
+                    case "/broadcast":
+                        if (username != "admin")
+                        {
+                            SendResponse(sslStream, "Permission denied: Admin access required");
+                            break;
+                        }
+
+                        if (string.IsNullOrWhiteSpace(parameter))
+                        {
+                            SendResponse(sslStream, "Usage: /broadcast message");
+                            break;
+                        }
+
+                        BroadcastGlobal(parameter, sslStream);
+                        break;
+
+                    case "/server-status":
+                        if (username != "admin")
+                        {
+                            SendResponse(sslStream, "Permission denied: Admin access required");
+                            break;
+                        }
+
+                        SendServerStatus(sslStream);
+                        break;
+
+                    case "/ban":
+                        if (username != "admin")
+                        {
+                            SendResponse(sslStream, "Permission denied: Admin access required");
+                            break;
+                        }
+
+                        string[] banParams = parameter.Split(' ', 2);
+                        if (banParams.Length < 2)
+                        {
+                            SendResponse(sslStream, "Usage: /ban username minutes");
+                            break;
+                        }
+
+                        string banUser = banParams[0];
+                        if (!int.TryParse(banParams[1], out int minutes) || minutes <= 0)
+                        {
+                            SendResponse(sslStream, "Ban duration must be a positive number of minutes");
+                            break;
+                        }
+
+                        BanUser(banUser, minutes, sslStream);
+                        break;
+
+                    default:
+                        SendResponse(sslStream, "Unknown command. Type /help for available commands.");
+                        break;
                 }
             }
-
-            // Add to client list only after authentication
-            lock (clientLock)
+            else
             {
-                clients.Add(tcpClient);
+                // Broadcast the message to everyone in the room
+                clientInfo.CurrentRoom.BroadcastMessage(username, message);
+
+                // Echo back to sender with room prefix
+                string echoResponse = $"[{clientInfo.CurrentRoom.Name}] You: {message}";
+                TCPServer.SendResponse(sslStream, echoResponse);
             }
-            Console.WriteLine($"Client {username} authenticated and joined general room. Total clients: {clients.Count}");
-
-            // Announce new user to the room
-            clientInfo.CurrentRoom.BroadcastMessage("Server", $"{username} has joined the room.");
-
-            // Regular communication after authentication
-            while (true)
-            {
-                string? message = reader.Next();
-                if (message == null) break; // Client disconnected
-
-                Console.WriteLine($"Received from {username} in room '{clientInfo.CurrentRoom.Name}': {message}");
-
-                // Add this check before processing messages
-                const int MAX_MESSAGES_PER_MINUTE = 30;
-                const int RATE_LIMIT_RESET_SECONDS = 60;
-
-                if ((DateTime.Now - clientInfo.LastMessageTime).TotalSeconds > RATE_LIMIT_RESET_SECONDS)
-                {
-                    clientInfo.MessageCount = 0;
-                    clientInfo.LastMessageTime = DateTime.Now;
-                }
-                else
-                {
-                    clientInfo.MessageCount++;
-                    if (clientInfo.MessageCount > MAX_MESSAGES_PER_MINUTE)
-                    {
-                        SendResponse(sslStream, "Rate limit exceeded. Please slow down.");
-                        continue; // Skip processing this message
-                    }
-                }
-
-                // Log the message
-                LogMessage(clientInfo.Username, clientInfo.CurrentRoom.Name, message);
-
-                // Check if message is a command
-                if (message.StartsWith("/"))
-                {
-                    string[] commandParts = message.Trim().Split(' ', 2);
-                    string command = commandParts[0].ToLower();
-                    string parameter = commandParts.Length > 1 ? commandParts[1] : string.Empty;
-
-                    switch (command)
-                    {
-                        case "/synth-test":
-                            if (username != "admin")
-                            {
-                                SendResponse(sslStream, "Permission denied: Admin access required");
-                                break;
-                            }
-
-                            bool started = false;
-                            lock (synthTestLock)
-                            {
-                                if (!synthTestRunning) { synthTestRunning = true; started = true; }
-                            }
-                            if (!started)
-                            {
-                                SendResponse(sslStream, "Synth test already running.");
-                                break;
-                            }
-
-                            int synthPort = int.TryParse(Environment.GetEnvironmentVariable("TCP_PORT"), out int sp) ? sp : 8443;
-                            SendResponse(sslStream, $"Starting synth test (64 clients, 3 phases: general -> 2 rooms -> 4 rooms). ~15s.");
-
-                            SslStream adminStream = sslStream; // capture for the worker
-                            new Thread(() =>
-                            {
-                                try { RunSynthTest(adminStream, "127.0.0.1", synthPort); }
-                                catch (Exception ex) { Console.WriteLine($"[synth] fatal: {ex}"); }
-                                finally { lock (synthTestLock) synthTestRunning = false; }
-                            })
-                            { IsBackground = true, Name = "synth-test" }.Start();
-                            break;
-                        case "/help":
-                            SendHelpMessage(sslStream, username == "admin");
-                            break;
-
-                        case "/quit":
-                        case "/logout":
-                            string logoutResponse = "Logging out. Goodbye!";
-                            TCPServer.SendResponse(sslStream, logoutResponse);
-                            return; // This will exit the method and trigger the finally block
-
-                        case "/create-room":
-                            if (!string.IsNullOrWhiteSpace(parameter))
-                                CreateRoom(parameter, clientInfo, sslStream);
-                            else
-                                SendResponse(sslStream, "Usage: /create-room roomName");
-                            break;
-
-                        case "/join-room":
-                            if (!string.IsNullOrWhiteSpace(parameter))
-                                JoinRoom(parameter, clientInfo, sslStream);
-                            else
-                                SendResponse(sslStream, "Usage: /join-room roomName");
-                            break;
-
-                        case "/list-rooms":
-                            ListRooms(sslStream);
-                            break;
-
-                        case "/dm":
-                            if (string.IsNullOrWhiteSpace(parameter))
-                            {
-                                SendResponse(sslStream, "Usage: /dm username message");
-                                break;
-                            }
-
-                            string[] dmParts = parameter.Split(' ', 2);
-                            if (dmParts.Length < 2 || string.IsNullOrWhiteSpace(dmParts[0]) || string.IsNullOrWhiteSpace(dmParts[1]))
-                            {
-                                SendResponse(sslStream, "Usage: /dm username message");
-                                break;
-                            }
-
-                            SendDirectMessage(dmParts[0], dmParts[1], clientInfo, sslStream);
-                            break;
-
-                        case "/users":
-                            ListUsers(sslStream, username == "admin");
-                            break;
-
-                        // Admin-only commands
-                        case "/kick":
-                            if (username != "admin")
-                            {
-                                SendResponse(sslStream, "Permission denied: Admin access required");
-                                break;
-                            }
-
-                            if (string.IsNullOrWhiteSpace(parameter))
-                            {
-                                SendResponse(sslStream, "Usage: /kick username");
-                                break;
-                            }
-
-                            KickUser(parameter, sslStream);
-                            break;
-
-                        case "/delete-room":
-                            if (username != "admin")
-                            {
-                                SendResponse(sslStream, "Permission denied: Admin access required");
-                                break;
-                            }
-
-                            if (string.IsNullOrWhiteSpace(parameter))
-                            {
-                                SendResponse(sslStream, "Usage: /delete-room roomName");
-                                break;
-                            }
-
-                            DeleteRoom(parameter, sslStream);
-                            break;
-
-                        case "/broadcast":
-                            if (username != "admin")
-                            {
-                                SendResponse(sslStream, "Permission denied: Admin access required");
-                                break;
-                            }
-
-                            if (string.IsNullOrWhiteSpace(parameter))
-                            {
-                                SendResponse(sslStream, "Usage: /broadcast message");
-                                break;
-                            }
-
-                            BroadcastGlobal(parameter, sslStream);
-                            break;
-
-                        case "/server-status":
-                            if (username != "admin")
-                            {
-                                SendResponse(sslStream, "Permission denied: Admin access required");
-                                break;
-                            }
-
-                            SendServerStatus(sslStream);
-                            break;
-
-                        case "/ban":
-                            if (username != "admin")
-                            {
-                                SendResponse(sslStream, "Permission denied: Admin access required");
-                                break;
-                            }
-
-                            string[] banParams = parameter.Split(' ', 2);
-                            if (banParams.Length < 2)
-                            {
-                                SendResponse(sslStream, "Usage: /ban username minutes");
-                                break;
-                            }
-
-                            string banUser = banParams[0];
-                            if (!int.TryParse(banParams[1], out int minutes) || minutes <= 0)
-                            {
-                                SendResponse(sslStream, "Ban duration must be a positive number of minutes");
-                                break;
-                            }
-
-                            BanUser(banUser, minutes, sslStream);
-                            break;
-
-                        default:
-                            SendResponse(sslStream, "Unknown command. Type /help for available commands.");
-                            break;
-                    }
-                }
-                else
-                {
-                    // Broadcast the message to everyone in the room
-                    clientInfo.CurrentRoom.BroadcastMessage(username, message);
-
-                    // Echo back to sender with room prefix
-                    string echoResponse = $"[{clientInfo.CurrentRoom.Name}] You: {message}";
-                    TCPServer.SendResponse(sslStream, echoResponse);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error in secure connection: {ex.Message}");
-        }
-        finally
-        {
-            // Remove from room
-            if (clientInfo != null)
-            {
-                lock (roomsLock)
-                {
-                    if (clientInfo.CurrentRoom != null)
-                    {
-                        clientInfo.CurrentRoom.RemoveClient(clientInfo);
-                        clientInfo.CurrentRoom.BroadcastMessage("Server", $"{username} has left the room.");
-                    }
-                }
-            }
-
-            // Remove from client list
-            lock (clientLock)
-            {
-                clients.Remove(tcpClient);
-            }
-            Console.WriteLine($"Client {username ?? "unknown"} disconnected. Total clients: {clients.Count}");
-            sslStream?.Dispose();
-            tcpClient.Close();
         }
     }
-
-    // Helper method to send response to client
-    // SslStream allows ONE write at a time, but other users' threads broadcast to this
-    // stream while its own thread answers commands. Serialize every write per stream.
-    // Messages end with '\n' so clients can split them even if TCP merges several.
-    internal static void SendResponse(SslStream stream, string message)
+    catch (Exception ex)
     {
-        byte[] responseBytes = Encoding.UTF8.GetBytes(message + "\n");
-        lock (stream)
-        {
-            stream.Write(responseBytes, 0, responseBytes.Length);
-        }
+        Console.WriteLine($"Error in secure connection: {ex.Message}");
     }
+    finally
+    {
+        // Remove from room
+        if (clientInfo != null)
+        {
+            lock (roomsLock)
+            {
+                if (clientInfo.CurrentRoom != null)
+                {
+                    clientInfo.CurrentRoom.RemoveClient(clientInfo);
+                    clientInfo.CurrentRoom.BroadcastMessage("Server", $"{username} has left the room.");
+                }
+            }
+        }
+
+        // Remove from client list
+        lock (clientLock)
+        {
+            clients.Remove(tcpClient);
+        }
+        Console.WriteLine($"Client {username ?? "unknown"} disconnected. Total clients: {clients.Count}");
+        sslStream?.Dispose();
+        tcpClient.Close();
+    }
+}
+
+// Helper method to send response to client
+// SslStream allows ONE write at a time, but other users' threads broadcast to this
+// stream while its own thread answers commands. Serialize every write per stream.
+// Messages end with '\n' so clients can split them even if TCP merges several.
+internal static void SendResponse(SslStream stream, string message)
+{
+    byte[] responseBytes = Encoding.UTF8.GetBytes(message + "\n");
+    lock (stream)
+    {
+        stream.Write(responseBytes, 0, responseBytes.Length);
+    }
+}
 }
 
 // Splits the incoming TLS stream into messages.
@@ -1518,7 +1606,12 @@ class SyntheticClient
     }
 }
 
-
+class SynthConfig
+{
+    public int TotalClients { get; set; } = 64;
+    public int[] PhaseRoomCounts { get; set; } = new[] { 1, 2, 4 };
+    public int MessagesPerPhase { get; set; } = 1;
+}
 
 // Class to store database configuration
 class DbConfig
