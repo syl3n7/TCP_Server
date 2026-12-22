@@ -225,6 +225,7 @@ jobs:
           Type=simple
           User=$SERVICE_USER
           Environment=HOME=$HOME
+          Environment=TCP_PORT=$TCP_PORT
           WorkingDirectory=$APP_DIR
           ExecStart=$APP_DIR/$SERVER_BIN
           Restart=always
