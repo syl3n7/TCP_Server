@@ -25,6 +25,7 @@ class TCPServer
     private static readonly object synthTestLock = new object();
     private static bool synthTestRunning = false;
     private static int synthRunCounter = 0;
+    const int LIMIT_CLIENT = 60, LIMIT_CLIENT_ROOM = 20, LIMIT_ROOM = 300;
 
     static void RunSynthTest(SslStream adminStream, string host, int port, SynthConfig cfg)
     {
@@ -37,7 +38,6 @@ class TCPServer
         sb.AppendLine("=== SYNTH TEST ===");
         sb.AppendLine($"run={runTag} target={host}:{port}");
         sb.AppendLine($"clients={cfg.TotalClients} phases=[{string.Join(",", cfg.PhaseRoomCounts)}] msgs_per_phase={cfg.MessagesPerPhase}");
-        sb.AppendLine("note: server rate limit is 30 msgs/min/client; high msgs x phases may throttle");
 
         try
         {
@@ -1144,24 +1144,7 @@ static void HandleSecureClient(object state)
 
             Console.WriteLine($"Received from {username} in room '{clientInfo.CurrentRoom.Name}': {message}");
 
-            // Add this check before processing messages
-            const int MAX_MESSAGES_PER_MINUTE = 30;
-            const int RATE_LIMIT_RESET_SECONDS = 60;
-
-            if ((DateTime.Now - clientInfo.LastMessageTime).TotalSeconds > RATE_LIMIT_RESET_SECONDS)
-            {
-                clientInfo.MessageCount = 0;
-                clientInfo.LastMessageTime = DateTime.Now;
-            }
-            else
-            {
-                clientInfo.MessageCount++;
-                if (clientInfo.MessageCount > MAX_MESSAGES_PER_MINUTE)
-                {
-                    SendResponse(sslStream, "Rate limit exceeded. Please slow down.");
-                    continue; // Skip processing this message
-                }
-            }
+            if (!PassesRateLimit(clientInfo, sslStream)) continue;
 
             // Log the message
             LogMessage(clientInfo.Username, clientInfo.CurrentRoom.Name, message);
@@ -1414,6 +1397,35 @@ internal static void SendResponse(SslStream stream, string message)
         stream.Write(responseBytes, 0, responseBytes.Length);
     }
 }
+
+static bool PassesRateLimit(ClientInfo ci, SslStream stream)
+{
+    // only while an admin /synth-test is running
+    if (synthTestRunning && ci.Username.StartsWith("synth_")) return true;
+
+    var now = DateTime.UtcNow;
+    var room = ci.CurrentRoom;
+
+    // 1. per client, all rooms
+    if ((now - ci.LastMessageTime).TotalSeconds > 60) { ci.LastMessageTime = now; ci.MessageCount = 0; }
+    if (++ci.MessageCount > LIMIT_CLIENT)
+    { SendResponse(stream, "Rate limit: slow_down_global"); return false; }
+
+    // 2. per client, per room
+    ci.RoomRate.TryGetValue(room.Name, out var rr);
+    if ((now - rr.start).TotalSeconds > 60) rr = (now, 0);
+    rr.count++;
+    ci.RoomRate[room.Name] = rr;
+    if (rr.count > LIMIT_CLIENT_ROOM)
+    { SendResponse(stream, $"Rate limit: slow_down_room {room.Name}"); return false; }
+
+    // 3. per room, all clients
+    if (!room.TryRoomRateLimit(LIMIT_ROOM))
+    { SendResponse(stream, $"Rate limit: room_busy {room.Name}"); return false; }
+
+    return true;
+}
+
 }
 
 // Splits the incoming TLS stream into messages.
@@ -1631,6 +1643,8 @@ class ChatRoom
     private readonly object sync = new object();
     // Snapshot copy: safe to enumerate while other threads join/leave.
     public List<ClientInfo> Clients { get { lock (sync) { return clients.ToList(); } } }
+    private DateTime roomWindowStart = DateTime.MinValue;
+    private int roomCount = 0;
 
     public ChatRoom(string name)
     {
@@ -1668,6 +1682,16 @@ class ChatRoom
             }
         }
     }
+
+    public bool TryRoomRateLimit(int max)
+    {
+        lock (sync)
+        {
+            var now = DateTime.UtcNow;
+            if ((now - roomWindowStart).TotalSeconds > 60) { roomWindowStart = now; roomCount = 0; }
+            return ++roomCount <= max;
+        }
+    }
 }
 
 class ClientInfo
@@ -1678,6 +1702,7 @@ class ClientInfo
     public ChatRoom CurrentRoom { get; set; }
     public DateTime LastMessageTime { get; set; } = DateTime.MinValue;
     public int MessageCount { get; set; } = 0;
+    public Dictionary<string, (DateTime start, int count)> RoomRate { get; } = new();
 
     public ClientInfo(TcpClient client, SslStream stream, string username, ChatRoom room)
     {
