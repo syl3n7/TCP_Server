@@ -4,7 +4,12 @@ on:
   push:
     branches:
       - main
+      - master
   workflow_dispatch:
+
+concurrency:
+  group: deploy-tcp-chat
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -151,43 +156,29 @@ jobs:
               "$target" "$@"
           }
 
-          # Upload the built bundle (does not overwrite db_config.json / server_certificate.pfx)
+          # Upload to a STAGING dir. The live dir is only swapped on the LXC
+          # after services are stopped, so nothing is replaced under a running app.
+          ssh_target 'set -eu; rm -rf "$HOME/tcp-chat-staging"; mkdir -p "$HOME/tcp-chat-staging"'
           tar -czf - -C deploy . |
-            ssh_target 'set -eu; mkdir -p "$HOME/tcp-chat"; tar -xzf - -C "$HOME/tcp-chat"'
+            ssh_target 'set -eu; tar -xzf - -C "$HOME/tcp-chat-staging"'
 
-          # Optional: write secrets-provided config files
+          # Optional: write secrets-provided config files (into staging)
           if [ -n "${DB_CONFIG_JSON:-}" ]; then
             printf '%s\n' "$DB_CONFIG_JSON" |
-              ssh_target 'umask 077; mkdir -p "$HOME/tcp-chat"; cat > "$HOME/tcp-chat/db_config.json"'
+              ssh_target 'umask 077; cat > "$HOME/tcp-chat-staging/db_config.json"'
           fi
           if [ -n "${SERVER_CERT_PFX_B64:-}" ]; then
             printf '%s' "$SERVER_CERT_PFX_B64" | base64 -d |
-              ssh_target 'umask 077; mkdir -p "$HOME/tcp-chat"; cat > "$HOME/tcp-chat/server_certificate.pfx"'
+              ssh_target 'umask 077; cat > "$HOME/tcp-chat-staging/server_certificate.pfx"'
           fi
 
           ssh_target 'bash -s' <<'REMOTE'
           set -euo pipefail
 
           APP_DIR="$HOME/tcp-chat"
-          cd "$APP_DIR"
-
-          [ -f db_config.json ] || { echo "Missing $APP_DIR/db_config.json. Set DB_CONFIG_JSON secret or copy it once to the LXC." >&2; exit 1; }
-          [ -f server_certificate.pfx ] || { echo "Missing $APP_DIR/server_certificate.pfx. Set SERVER_CERT_PFX_B64 secret or copy it once to the LXC." >&2; exit 1; }
-
-          [ -f runtime.env ] && . ./runtime.env
-          : "${SERVER_BIN:?runtime.env does not define SERVER_BIN}"
-          : "${TCP_PORT:=8443}"
-          : "${LISTEN_PORT:=8765}"
-          : "${LISTEN_HOST:=0.0.0.0}"
-
-          [ -x "$APP_DIR/$SERVER_BIN" ] || {
-            echo "Missing executable $APP_DIR/$SERVER_BIN" >&2
-            ls -la "$APP_DIR" >&2
-            exit 1
-          }
-          command -v python3 >/dev/null || { echo "python3 is required on the LXC" >&2; exit 1; }
-
-          SERVICE_USER="$(id -un)"
+          STAGE="$HOME/tcp-chat-staging"
+          PREV="$HOME/tcp-chat.prev"
+          [ -d "$STAGE" ] || { echo "No staging dir" >&2; exit 1; }
 
           if [ "$(id -u)" -eq 0 ]; then
             SUDO=""
@@ -197,6 +188,32 @@ jobs:
             echo "Deploy user needs root or passwordless sudo (NOPASSWD) to install systemd units." >&2
             exit 1
           fi
+
+          # Keep files that live only on the LXC when this deploy did not provide them
+          for f in db_config.json server_certificate.pfx chat_log.txt; do
+            if [ ! -e "$STAGE/$f" ] && [ -e "$APP_DIR/$f" ]; then
+              cp -p "$APP_DIR/$f" "$STAGE/$f"
+            fi
+          done
+
+          [ -f "$STAGE/db_config.json" ] || { echo "Missing db_config.json. Set DB_CONFIG_JSON secret or copy it once to $APP_DIR." >&2; exit 1; }
+          [ -f "$STAGE/server_certificate.pfx" ] || { echo "Missing server_certificate.pfx. Set SERVER_CERT_PFX_B64 secret or copy it once to $APP_DIR." >&2; exit 1; }
+
+          . "$STAGE/runtime.env"
+          : "${SERVER_BIN:?runtime.env does not define SERVER_BIN}"
+          : "${TCP_PORT:=8443}"
+          : "${LISTEN_PORT:=8765}"
+          : "${LISTEN_HOST:=0.0.0.0}"
+          [ -x "$STAGE/$SERVER_BIN" ] || { echo "Missing executable $STAGE/$SERVER_BIN" >&2; ls -la "$STAGE" >&2; exit 1; }
+          command -v python3 >/dev/null || { echo "python3 is required on the LXC" >&2; exit 1; }
+
+          SERVICE_USER="$(id -un)"
+
+          # Stop, swap whole directory (removes stale files), keep previous for rollback
+          $SUDO systemctl stop tcp-bridge.service tcp-server.service 2>/dev/null || true
+          rm -rf "$PREV"
+          if [ -d "$APP_DIR" ]; then mv "$APP_DIR" "$PREV"; fi
+          mv "$STAGE" "$APP_DIR"
 
           cat > /tmp/tcp-server.service <<EOF
           [Unit]
@@ -247,19 +264,32 @@ jobs:
 
           $SUDO systemctl daemon-reload
           $SUDO systemctl enable tcp-server.service tcp-bridge.service >/dev/null
-
           $SUDO systemctl restart tcp-server.service
           $SUDO systemctl restart tcp-bridge.service
-          sleep 2
 
-          if ! $SUDO systemctl is-active --quiet tcp-server.service; then
-            echo "tcp-server failed to start" >&2
-            $SUDO journalctl -u tcp-server.service -n 50 --no-pager >&2 || true
-            exit 1
-          fi
-          if ! $SUDO systemctl is-active --quiet tcp-bridge.service; then
-            echo "tcp-bridge failed to start" >&2
-            $SUDO journalctl -u tcp-bridge.service -n 50 --no-pager >&2 || true
+          # Healthy = both units active AND both ports accepting, held for a few seconds
+          probe() { timeout 1 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1" 2>/dev/null; }
+          ok=0
+          for i in $(seq 1 20); do
+            if $SUDO systemctl is-active --quiet tcp-server.service &&
+               $SUDO systemctl is-active --quiet tcp-bridge.service &&
+               probe "$TCP_PORT" && probe "$LISTEN_PORT"; then
+              ok=$((ok+1)); [ "$ok" -ge 3 ] && break
+            else
+              ok=0
+            fi
+            sleep 1
+          done
+
+          if [ "$ok" -lt 3 ]; then
+            echo "Health check failed, rolling back" >&2
+            $SUDO journalctl -u tcp-server.service -n 40 --no-pager >&2 || true
+            $SUDO journalctl -u tcp-bridge.service -n 20 --no-pager >&2 || true
+            $SUDO systemctl stop tcp-bridge.service tcp-server.service || true
+            if [ -d "$PREV" ]; then
+              rm -rf "$APP_DIR"; mv "$PREV" "$APP_DIR"
+              $SUDO systemctl start tcp-server.service tcp-bridge.service || true
+            fi
             exit 1
           fi
 
