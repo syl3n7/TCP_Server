@@ -156,7 +156,9 @@ async def bridge_session(ws_reader, ws_writer):
                 else:
                     continue
                 if data:
-                    # 1 WebSocket text frame = 1 server command (no newline)
+                    # 1 WebSocket frame = 1 server command. Server frames on '\n',
+                    # so strip embedded newlines and terminate the line ourselves.
+                    data = data.replace(b"\r", b"").replace(b"\n", b" ") + b"\n"
                     tcp_writer.write(data)
                     await tcp_writer.drain()
 
