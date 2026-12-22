@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
@@ -41,9 +41,10 @@ class TCPServer
         // Load or create certificate
         X509Certificate2 serverCertificate = GetServerCertificate();
         
-        TcpListener server = new TcpListener(IPAddress.Any, 8443);
+        int port = int.TryParse(Environment.GetEnvironmentVariable("TCP_PORT"), out int envPort) ? envPort : 8443;
+        TcpListener server = new TcpListener(IPAddress.Any, port);
         server.Start();
-        Console.WriteLine("Secure server started on port 8443\nWaiting for connections...");
+        Console.WriteLine($"Secure server started on port {port}\nWaiting for connections...");
 
         while (true)
         {
@@ -501,8 +502,7 @@ class TCPServer
         // Send message to recipient
         try
         {
-            byte[] dmBytes = Encoding.ASCII.GetBytes($"[DM from {sender.Username}]: {message}");
-            recipient.Stream.Write(dmBytes, 0, dmBytes.Length);
+            TCPServer.SendResponse(recipient.Stream, $"[DM from {sender.Username}]: {message}");
             
             // Confirmation to sender
             SendResponse(stream, $"[DM to {targetUsername}]: {message}");
@@ -659,8 +659,7 @@ class TCPServer
                 {
                     try
                     {
-                        byte[] broadcastBytes = Encoding.ASCII.GetBytes($"[ADMIN BROADCAST]: {message}");
-                        client.Stream.Write(broadcastBytes, 0, broadcastBytes.Length);
+                        TCPServer.SendResponse(client.Stream, $"[ADMIN BROADCAST]: {message}");
                     }
                     catch (Exception ex)
                     {
@@ -745,7 +744,7 @@ class TCPServer
     static X509Certificate2 GetServerCertificate()
     {
         const string certificatePath = "server_certificate.pfx";
-        const string certificatePassword = "securepassword";
+        string certificatePassword = Environment.GetEnvironmentVariable("CERT_PASSWORD") ?? "securepassword";
         
         if (File.Exists(certificatePath))
         {
@@ -791,6 +790,7 @@ class TCPServer
         try
         {
             // Create the SSL stream
+            tcpClient.SendTimeout = 5000;   // a stalled client must not block broadcasts forever
             sslStream = new SslStream(tcpClient.GetStream(), false);
             
             // Authenticate as server
@@ -803,20 +803,16 @@ class TCPServer
 
             // Send welcome message with authentication instructions
             string welcomeMsg = "Welcome to Secure TCP server!\r\nPlease authenticate using:\r\n/login username:password\r\n/register username:password";
-            byte[] welcomeBytes = Encoding.UTF8.GetBytes(welcomeMsg);
-            sslStream.Write(welcomeBytes, 0, welcomeBytes.Length);
+            TCPServer.SendResponse(sslStream, welcomeMsg);
 
-            // Buffer for reading data
-            byte[] buffer = new byte[4096];
-            int bytesRead;
+            var reader = new MessageReader(sslStream);
 
             // Authentication loop
             while (!isAuthenticated)
             {
-                bytesRead = sslStream.Read(buffer, 0, buffer.Length);
-                if (bytesRead == 0) return; // Client disconnected
+                string? message = reader.Next();
+                if (message == null) return; // Client disconnected
 
-                string message = Encoding.UTF8.GetString(buffer, 0, bytesRead);
                 // Rest of authentication code remains the same but using sslStream instead of stream
                 if (message.StartsWith("/login "))
                 {
@@ -835,8 +831,7 @@ class TCPServer
                                 {
                                     TimeSpan remaining = banExpiry - DateTime.Now;
                                     string response = $"Your account is banned. Ban expires in {(int)remaining.TotalMinutes} minutes.";
-                                    byte[] responseBytes = Encoding.UTF8.GetBytes(response);
-                                    sslStream.Write(responseBytes, 0, responseBytes.Length);
+                                    TCPServer.SendResponse(sslStream, response);
                                     return;
                                 }
                                 else
@@ -861,14 +856,12 @@ class TCPServer
                             }
                             
                             string response = "Login successful! You have joined the 'general' room. You can now chat.";
-                            byte[] responseBytes = Encoding.UTF8.GetBytes(response);
-                            sslStream.Write(responseBytes, 0, responseBytes.Length);
+                            TCPServer.SendResponse(sslStream, response);
                         }
                         else
                         {
                             string response = "Authentication failed. Try again.";
-                            byte[] responseBytes = Encoding.UTF8.GetBytes(response);
-                            sslStream.Write(responseBytes, 0, responseBytes.Length);
+                            TCPServer.SendResponse(sslStream, response);
                         }
                     }
                 }
@@ -894,22 +887,19 @@ class TCPServer
                             }
                             
                             string response = "Registration successful! You have joined the 'general' room. You can now chat.";
-                            byte[] responseBytes = Encoding.UTF8.GetBytes(response);
-                            sslStream.Write(responseBytes, 0, responseBytes.Length);
+                            TCPServer.SendResponse(sslStream, response);
                         }
                         else
                         {
                             string response = "Registration failed. Username may already exist.";
-                            byte[] responseBytes = Encoding.UTF8.GetBytes(response);
-                            sslStream.Write(responseBytes, 0, responseBytes.Length);
+                            TCPServer.SendResponse(sslStream, response);
                         }
                     }
                 }
                 else
                 {
                     string response = "Invalid command. Use '/login username:password' or '/register username:password'";
-                    byte[] responseBytes = Encoding.UTF8.GetBytes(response);
-                    sslStream.Write(responseBytes, 0, responseBytes.Length);
+                    TCPServer.SendResponse(sslStream, response);
                 }
             }
 
@@ -926,10 +916,9 @@ class TCPServer
             // Regular communication after authentication
             while (true)
             {
-                bytesRead = sslStream.Read(buffer, 0, buffer.Length);
-                if (bytesRead == 0) break; // Client disconnected
+                string? message = reader.Next();
+                if (message == null) break; // Client disconnected
 
-                string message = Encoding.UTF8.GetString(buffer, 0, bytesRead);
                 Console.WriteLine($"Received from {username} in room '{clientInfo.CurrentRoom.Name}': {message}");
 
                 // Add this check before processing messages
@@ -970,8 +959,7 @@ class TCPServer
                         case "/quit":
                         case "/logout":
                             string logoutResponse = "Logging out. Goodbye!";
-                            byte[] logoutBytes = Encoding.UTF8.GetBytes(logoutResponse);
-                            sslStream.Write(logoutBytes, 0, logoutBytes.Length);
+                            TCPServer.SendResponse(sslStream, logoutResponse);
                             return; // This will exit the method and trigger the finally block
                             
                         case "/create-room":
@@ -1108,8 +1096,7 @@ class TCPServer
                     
                     // Echo back to sender with room prefix
                     string echoResponse = $"[{clientInfo.CurrentRoom.Name}] You: {message}";
-                    byte[] echoBytes = Encoding.UTF8.GetBytes(echoResponse);
-                    sslStream.Write(echoBytes, 0, echoBytes.Length);
+                    TCPServer.SendResponse(sslStream, echoResponse);
                 }
             }
         }
@@ -1144,10 +1131,68 @@ class TCPServer
     }
 
     // Helper method to send response to client
-    static void SendResponse(SslStream stream, string message)
+    // SslStream allows ONE write at a time, but other users' threads broadcast to this
+    // stream while its own thread answers commands. Serialize every write per stream.
+    // Messages end with '\n' so clients can split them even if TCP merges several.
+    internal static void SendResponse(SslStream stream, string message)
     {
-        byte[] responseBytes = Encoding.UTF8.GetBytes(message);
-        stream.Write(responseBytes, 0, responseBytes.Length);
+        byte[] responseBytes = Encoding.UTF8.GetBytes(message + "\n");
+        lock (stream)
+        {
+            stream.Write(responseBytes, 0, responseBytes.Length);
+        }
+    }
+}
+
+// Splits the incoming TLS stream into messages.
+// New clients end each message with '\n'. Old clients send no newline: a read that
+// contains no '\n' at all (and nothing pending) is then treated as one message.
+class MessageReader
+{
+    private const int MaxPending = 8192;
+    private readonly SslStream stream;
+    private readonly byte[] buf = new byte[4096];
+    private readonly Decoder decoder = Encoding.UTF8.GetDecoder();
+    private readonly Queue<string> ready = new Queue<string>();
+    private string pending = "";
+
+    public MessageReader(SslStream stream) { this.stream = stream; }
+
+    // Returns null when the client disconnected.
+    public string? Next()
+    {
+        while (ready.Count == 0)
+        {
+            int n = stream.Read(buf, 0, buf.Length);
+            if (n == 0) return null;
+
+            char[] chars = new char[Encoding.UTF8.GetMaxCharCount(n)];
+            int c = decoder.GetChars(buf, 0, n, chars, 0);
+            string text = pending + new string(chars, 0, c);
+
+            if (text.Contains('\n'))
+            {
+                string[] parts = text.Split('\n');
+                for (int i = 0; i < parts.Length - 1; i++) Enqueue(parts[i]);
+                pending = parts[^1];
+            }
+            else if (pending.Length == 0 || text.Length > MaxPending)
+            {
+                Enqueue(text);       // legacy client (or runaway line): flush as one message
+                pending = "";
+            }
+            else
+            {
+                pending = text;      // continuation of a partial newline-terminated line
+            }
+        }
+        return ready.Dequeue();
+    }
+
+    private void Enqueue(string line)
+    {
+        line = line.Replace("\r", "");
+        if (line.Length > 0) ready.Enqueue(line);
     }
 }
 
@@ -1165,7 +1210,10 @@ class DbConfig
 class ChatRoom
 {
     public string Name { get; private set; }
-    public List<ClientInfo> Clients { get; private set; } = new List<ClientInfo>();
+    private readonly List<ClientInfo> clients = new List<ClientInfo>();
+    private readonly object sync = new object();
+    // Snapshot copy: safe to enumerate while other threads join/leave.
+    public List<ClientInfo> Clients { get { lock (sync) { return clients.ToList(); } } }
 
     public ChatRoom(string name)
     {
@@ -1174,27 +1222,26 @@ class ChatRoom
 
     public void AddClient(ClientInfo client)
     {
-        if (!Clients.Contains(client))
+        lock (sync)
         {
-            Clients.Add(client);
+            if (!clients.Contains(client)) clients.Add(client);
         }
     }
 
     public void RemoveClient(ClientInfo client)
     {
-        Clients.Remove(client);
+        lock (sync) { clients.Remove(client); }
     }
 
     public void BroadcastMessage(string sender, string message)
     {
-        foreach (var client in Clients.ToList()) // Create a copy to avoid modification issues
+        foreach (var client in Clients) // snapshot
         {
             try
             {
                 if (client.Username != sender) // Don't send back to sender
                 {
-                    byte[] messageBytes = Encoding.UTF8.GetBytes($"[{Name}] {sender}: {message}");
-                    client.Stream.Write(messageBytes, 0, messageBytes.Length);
+                    TCPServer.SendResponse(client.Stream, $"[{Name}] {sender}: {message}");
                 }
             }
             catch (Exception ex)
