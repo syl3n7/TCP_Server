@@ -175,15 +175,30 @@ function renderPlain(raw) {
   appendLine(raw, cls);
 }
 
-// One WebSocket frame = one server message. The server sends NO trailing
-// newline, so never wait for one. A chat message is rendered whole (never
-// split on \n), so a user can't fake a second "[room] admin: ..." line.
-function appendMessage(frame) {
-  const raw = frame.replace(/\r/g, '');
+// Server ends every message with '\n' (TCP may merge or split them), so buffer
+// until a newline. If an older server sends no newline, flush after a short idle.
+let rxBuf = '', rxTimer = null;
+
+function renderLine(raw) {
+  raw = raw.replace(/\r/g, '');
   if (!raw.trim()) return;
   const m = raw.match(CHAT_RE);
-  if (m) return renderChat(m[1], m[2], m[3]);
-  for (const line of raw.split('\n')) if (line.trim()) renderPlain(line);
+  if (m) renderChat(m[1], m[2], m[3]);
+  else renderPlain(raw);
+}
+
+function flushRxBuf() {
+  clearTimeout(rxTimer);
+  if (rxBuf) { const t = rxBuf; rxBuf = ''; renderLine(t); }
+}
+
+function appendMessage(chunk) {
+  rxBuf += chunk;
+  const parts = rxBuf.split('\n');
+  rxBuf = parts.pop();
+  for (const line of parts) renderLine(line);
+  clearTimeout(rxTimer);
+  if (rxBuf) rxTimer = setTimeout(flushRxBuf, 150);
 }
 
 function connect(mode) {
@@ -196,6 +211,7 @@ function connect(mode) {
     ws = null;
   }
   log.innerHTML = '';
+  rxBuf = '';
 
   const user = document.getElementById('user').value.trim();
   const pass = document.getElementById('pass').value.trim();
@@ -220,6 +236,7 @@ function connect(mode) {
 
   thisWs.onclose = () => {
     if (ws !== thisWs) return;   // ← the critical guard
+    flushRxBuf();
     setStatus(false);
     appendLine('* disconnected', 'sys');
     ws = null;
@@ -236,6 +253,7 @@ function disconnect() {
   ws.onclose = null;
   ws.close();
   ws = null;
+  flushRxBuf();
   setStatus(false);
   appendLine('* disconnected', 'sys');
 }
