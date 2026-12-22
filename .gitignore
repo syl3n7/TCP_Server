@@ -1,3 +1,5 @@
-db_config.json
-chat_log.txt
+/bin
 /obj
+*.pfx
+chat_log.txt
+db_config.json
