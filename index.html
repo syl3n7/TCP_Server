@@ -124,7 +124,7 @@
 <script>
 let ws = null;
 let currentUser = '';
-let rxBuf = '';
+const MAX_LINES = 2000;
 const log           = document.getElementById('log');
 const dot           = document.getElementById('dot');
 const statusText    = document.getElementById('statusText');
@@ -140,7 +140,12 @@ function appendLine(text, cls) {
   const div = document.createElement('div');
   div.className = 'line ' + (cls || '');
   div.textContent = text;
+  addToLog(div);
+}
+
+function addToLog(div) {
   log.appendChild(div);
+  while (log.childElementCount > MAX_LINES) log.firstChild.remove();
   log.scrollTop = log.scrollHeight;
 }
 
@@ -155,15 +160,14 @@ function renderChat(room, who, body) {
     const u = document.createElement('span'); u.className = 'msg-user'; u.textContent = who + ': ';
     const b = document.createElement('span'); b.textContent = body;
     div.append(r, u, b);
-    if (who === currentUser) div.classList.add('self');
+    if (who === currentUser || who === 'You') div.classList.add('self');
   }
-  log.appendChild(div);
-  log.scrollTop = log.scrollHeight;
+  addToLog(div);
 }
 
-function renderLine(raw) {
-  const m = raw.match(/^\[([^\]]+)\]\s+([^:]+):\s(.*)$/s);
-  if (m) return renderChat(m[1], m[2], m[3]);
+const CHAT_RE = /^\[([^\]\n]+)\]\s+([^:\n]+):\s(.*)$/s;
+
+function renderPlain(raw) {
   let cls = 'sys';
   if (raw.startsWith('*')) cls = 'err';
   else if (raw.startsWith('Registration successful') || raw.startsWith('Login successful') || raw.includes('joined the')) cls = 'ok';
@@ -171,18 +175,15 @@ function renderLine(raw) {
   appendLine(raw, cls);
 }
 
-function appendMessage(chunk) {
-  rxBuf += chunk;
-  const parts = rxBuf.split('\n');
-  rxBuf = parts.pop();
-  for (const line of parts) {
-    if (line.trim() === '') continue;
-    renderLine(line);
-  }
-}
-
-function flushRxBuf() {
-  if (rxBuf.trim()) { renderLine(rxBuf); rxBuf = ''; }
+// One WebSocket frame = one server message. The server sends NO trailing
+// newline, so never wait for one. A chat message is rendered whole (never
+// split on \n), so a user can't fake a second "[room] admin: ..." line.
+function appendMessage(frame) {
+  const raw = frame.replace(/\r/g, '');
+  if (!raw.trim()) return;
+  const m = raw.match(CHAT_RE);
+  if (m) return renderChat(m[1], m[2], m[3]);
+  for (const line of raw.split('\n')) if (line.trim()) renderPlain(line);
 }
 
 function connect(mode) {
@@ -195,7 +196,6 @@ function connect(mode) {
     ws = null;
   }
   log.innerHTML = '';
-  rxBuf = '';
 
   const user = document.getElementById('user').value.trim();
   const pass = document.getElementById('pass').value.trim();
@@ -220,7 +220,6 @@ function connect(mode) {
 
   thisWs.onclose = () => {
     if (ws !== thisWs) return;   // ← the critical guard
-    flushRxBuf();
     setStatus(false);
     appendLine('* disconnected', 'sys');
     ws = null;
@@ -237,7 +236,6 @@ function disconnect() {
   ws.onclose = null;
   ws.close();
   ws = null;
-  flushRxBuf();
   setStatus(false);
   appendLine('* disconnected', 'sys');
 }
