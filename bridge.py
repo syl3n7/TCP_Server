@@ -9,6 +9,7 @@ import os
 import pathlib
 import ssl
 import struct
+from urllib.parse import urlparse
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent
 PINS = pathlib.Path.home() / ".tcpchat_pins.json"
@@ -18,25 +19,35 @@ TCP_HOST = os.environ.get("TCP_HOST", "127.0.0.1")
 TCP_PORT = int(os.environ.get("TCP_PORT", "8443"))
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "0.0.0.0")
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "8765"))
+MAX_FRAME = 64 * 1024      # biggest WS message accepted from a browser
+MAX_SESSIONS = 100         # concurrent browser connections
+HANDSHAKE_TIMEOUT = 10     # seconds for HTTP request / TLS to server
+PING_EVERY = 30            # keeps idle sockets alive through proxies/NAT
+sessions = 0
+LOOPBACK = TCP_HOST in ("127.0.0.1", "::1", "localhost")
 
 
-def trusted(key: str, cert: bytes) -> None:
+def trusted(key: str, cert: bytes) -> bool:
+    """Trust-on-first-use pin. Skipped for loopback (cert is rotated by deploys)."""
+    if LOOPBACK:
+        return True
     fp = hashlib.sha256(cert).hexdigest()
-    pins = {}
     try:
         pins = json.loads(PINS.read_text())
     except Exception:
-        pass
-    if pins.get(key) != fp:
+        pins = {}
+    if key not in pins:
         pins[key] = fp
         try:
             PINS.write_text(json.dumps(pins))
         except Exception as e:
             print(f"warning: could not write pin file: {e}", flush=True)
+        return True
+    return pins[key] == fp
 
 
 async def read_http_request(reader: asyncio.StreamReader):
-    data = await reader.readuntil(b"\r\n\r\n")
+    data = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HANDSHAKE_TIMEOUT)
     head = data.decode("latin1")
     lines = head.split("\r\n")
     request_line = lines[0]
@@ -73,10 +84,13 @@ async def read_ws_frame(reader: asyncio.StreamReader):
         length = struct.unpack("!H", await reader.readexactly(2))[0]
     elif length == 127:
         length = struct.unpack("!Q", await reader.readexactly(8))[0]
+    if length > MAX_FRAME:
+        raise ValueError("frame too large")
     mask = await reader.readexactly(4) if masked else None
     payload = await reader.readexactly(length) if length else b""
-    if mask:
-        payload = bytes(payload[i] ^ mask[i % 4] for i in range(len(payload)))
+    if mask and payload:
+        key = (mask * (len(payload) // 4 + 1))[: len(payload)]
+        payload = (int.from_bytes(payload, "big") ^ int.from_bytes(key, "big")).to_bytes(len(payload), "big")
     return fin, opcode, payload
 
 
@@ -89,7 +103,8 @@ async def bridge_session(ws_reader, ws_writer):
 
         try:
             tcp_reader, tcp_writer = await asyncio.open_connection(
-                TCP_HOST, TCP_PORT, ssl=ctx
+                TCP_HOST, TCP_PORT, ssl=ctx,
+                ssl_handshake_timeout=HANDSHAKE_TIMEOUT,
             )
         except Exception as e:
             await send_ws_frame(ws_writer, 0x1, f"* bridge error: {e}".encode())
@@ -98,8 +113,9 @@ async def bridge_session(ws_reader, ws_writer):
         ssl_obj = tcp_writer.get_extra_info("ssl_object")
         if ssl_obj is not None:
             cert = ssl_obj.getpeercert(binary_form=True)
-            if cert:
-                trusted(f"{TCP_HOST}:{TCP_PORT}", cert)
+            if cert and not trusted(f"{TCP_HOST}:{TCP_PORT}", cert):
+                await send_ws_frame(ws_writer, 0x1, b"* server certificate changed, refusing")
+                return
 
         send_lock = asyncio.Lock()
 
@@ -164,12 +180,16 @@ async def bridge_session(ws_reader, ws_writer):
                 if text:
                     await ws_send(0x1, text.encode("utf-8"))
 
-        t1 = asyncio.create_task(ws_to_tcp())
-        t2 = asyncio.create_task(tcp_to_ws())
-        done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+        async def keepalive():
+            while True:
+                await asyncio.sleep(PING_EVERY)
+                await ws_send(0x9, b"")
+
+        tasks = {asyncio.create_task(f()) for f in (ws_to_tcp, tcp_to_ws, keepalive)}
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in pending:
             task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.gather(*pending, *done, return_exceptions=True)  # also reaps errors
     finally:
         if tcp_writer is not None:
             tcp_writer.close()
@@ -180,6 +200,8 @@ async def bridge_session(ws_reader, ws_writer):
 
 
 async def handle_client(reader, writer):
+    global sessions
+    counted = False
     try:
         request_line, headers = await read_http_request(reader)
         parts = request_line.split()
@@ -221,6 +243,22 @@ async def handle_client(reader, writer):
             writer.close()
             return
 
+        # Block other websites from opening this socket in a visitor's browser.
+        origin = headers.get("origin")
+        if origin and urlparse(origin).netloc != headers.get("host", ""):
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            return
+
+        if sessions >= MAX_SESSIONS:
+            writer.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            return
+        sessions += 1
+        counted = True
+
         key = headers.get("sec-websocket-key")
         if not key:
             writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
@@ -243,8 +281,10 @@ async def handle_client(reader, writer):
 
         await bridge_session(reader, writer)
     except Exception as e:
-        print(f"client error: {e}", flush=True)
+        print(f"client error: {e!r}", flush=True)
     finally:
+        if counted:
+            sessions -= 1
         try:
             writer.close()
             await writer.wait_closed()
