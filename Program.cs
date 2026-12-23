@@ -1355,8 +1355,6 @@ class TCPServer
                     // Echo back to sender with room prefix
                     string echoResponse = $"[{clientInfo.CurrentRoom.Name}] You: {message}";
                     TCPServer.SendResponse(sslStream, echoResponse);
-
-                    TCPServer.SendResponse(sslStream, echoResponse);
                     TCPServer.SendJson(sslStream, new Evt
                     {
                         T = "msg",
@@ -1695,7 +1693,6 @@ class ChatRoom
             {
                 if (client.Username != sender) // Don't send back to sender
                 {
-                    TCPServer.SendResponse(client.Stream, $"[{Name}] {sender}: {message}");
                     TCPServer.SendResponse(client.Stream, $"[{Name}] {sender}: {message}");
 
                     bool isSys = sender == "Server";
