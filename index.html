@@ -242,7 +242,7 @@ function connect(mode) {
   thisWs.onopen = () => {
     if (ws !== thisWs) return;   // stale, a newer connect replaced us
     setStatus(true);
-    thisWs.send('/' + mode + ' ' + user + ':' + pass);
+    thisWs.send(JSON.stringify({ t: mode, user, pass }));
   };
 
   thisWs.onmessage = e => {
@@ -279,11 +279,17 @@ function send(text) {
   ws.send(text);
 }
 
+function sendJson(obj) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return appendLine('* not connected', 'err');
+  ws.send(JSON.stringify(obj));
+}
+
 function sendMsg() {
   const inp = document.getElementById('msg');
   const t = inp.value.trim();
   if (!t) return;
-  send(t);
+  if (t.startsWith('/')) send(t);            // commands stay text until M8
+  else sendJson({ t: 'msg', body: t });
   inp.value = '';
   inp.focus();
 }
