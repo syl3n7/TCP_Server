@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
@@ -17,7 +17,7 @@ class TCPServer
 {
     private static List<TcpClient> clients = new List<TcpClient>();
     private static readonly object clientLock = new object();
-    private static string connectionString;
+    private static string connectionString = "";
     private static readonly string configPath = "db_config.json";
     private static Dictionary<string, ChatRoom> chatRooms = new Dictionary<string, ChatRoom>();
     private static readonly object roomsLock = new object();
@@ -270,7 +270,7 @@ static void Main(string[] args)
     while (true)
     {
         TcpClient client = server.AcceptTcpClient();
-        Console.WriteLine($"New connection from {((IPEndPoint)client.Client.RemoteEndPoint).ToString()}");
+        Console.WriteLine($"New connection from {(client.Client.RemoteEndPoint?.ToString() ?? "unknown")}");
 
         Thread clientThread = new Thread(new ParameterizedThreadStart(HandleSecureClient));
         clientThread.Start(new SecureClientState { Client = client, Certificate = serverCertificate });
@@ -289,7 +289,7 @@ static void SetupDatabaseConfiguration()
         {
             // Load existing configuration
             string jsonContent = File.ReadAllText(configPath);
-            config = JsonSerializer.Deserialize<DbConfig>(jsonContent);
+            config = JsonSerializer.Deserialize<DbConfig>(jsonContent) ?? new DbConfig();
             Console.WriteLine("Database configuration loaded from file.");
         }
         catch (Exception ex)
@@ -319,7 +319,7 @@ static void SetupDatabaseConfiguration()
     {
         Console.WriteLine("Failed to connect to the database. Please check your configuration.");
         Console.WriteLine("Would you like to reconfigure? (y/n)");
-        string response = Console.ReadLine()?.ToLower();
+        string response = Console.ReadLine()?.ToLower() ?? "";
         if (response == "y")
         {
             // Let user reconfigure without deleting file first
@@ -347,11 +347,11 @@ static DbConfig GetConfigFromUser()
     DbConfig config = new DbConfig();
 
     Console.Write("Server address (default: localhost): ");
-    string server = Console.ReadLine();
+    string server = Console.ReadLine() ?? "";
     config.Server = string.IsNullOrWhiteSpace(server) ? "localhost" : server;
 
     Console.Write("Port (default: 3306): ");
-    string portStr = Console.ReadLine();
+    string portStr = Console.ReadLine() ?? "";
     if (!int.TryParse(portStr, out int port) && !string.IsNullOrWhiteSpace(portStr))
     {
         port = 3306;
@@ -359,19 +359,19 @@ static DbConfig GetConfigFromUser()
     config.Port = string.IsNullOrWhiteSpace(portStr) ? 3306 : port;
 
     Console.Write("Database name: ");
-    config.Database = Console.ReadLine();
+    config.Database = Console.ReadLine() ?? "";
     while (string.IsNullOrWhiteSpace(config.Database))
     {
         Console.Write("Database name cannot be empty. Please enter a database name: ");
-        config.Database = Console.ReadLine();
+        config.Database = Console.ReadLine() ?? "";
     }
 
     Console.Write("Username: ");
-    config.Username = Console.ReadLine();
+    config.Username = Console.ReadLine() ?? "";
     while (string.IsNullOrWhiteSpace(config.Username))
     {
         Console.Write("Username cannot be empty. Please enter a username: ");
-        config.Username = Console.ReadLine();
+        config.Username = Console.ReadLine() ?? "";
     }
 
     Console.Write("Password: ");
@@ -470,7 +470,7 @@ static void InitializeDatabase()
             string checkAdminSql = "SELECT COUNT(*) FROM users WHERE username = 'admin'";
             using (var command = new MySqlCommand(checkAdminSql, connection))
             {
-                long adminCount = (long)command.ExecuteScalar();
+                long adminCount = Convert.ToInt64(command.ExecuteScalar());
                 if (adminCount == 0)
                 {
                     // Create default admin user
@@ -573,7 +573,7 @@ static bool RegisterUserToDatabase(string username, string password)
             using (var checkCommand = new MySqlCommand(checkSql, connection))
             {
                 checkCommand.Parameters.AddWithValue("@username", username);
-                long userCount = (long)checkCommand.ExecuteScalar();
+                long userCount = Convert.ToInt64(checkCommand.ExecuteScalar());
                 if (userCount > 0)
                 {
                     return false;
@@ -662,7 +662,7 @@ static void JoinRoom(string roomName, ClientInfo clientInfo, SslStream stream)
 {
     lock (roomsLock)
     {
-        if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom targetRoom))
+        if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom? targetRoom))
         {
             SendResponse(stream, $"Room '{roomName}' does not exist.");
             return;
@@ -704,7 +704,7 @@ static void ListRooms(SslStream stream)
 // Send a direct message to another user
 static void SendDirectMessage(string targetUsername, string message, ClientInfo sender, SslStream stream)
 {
-    ClientInfo recipient = null;
+    ClientInfo? recipient = null;
 
     // Find the recipient across all rooms
     lock (roomsLock)
@@ -753,7 +753,7 @@ static void ListUsers(SslStream stream, bool isAdmin)
                 userList.AppendLine($"\nRoom: {room.Name}");
                 foreach (var client in room.Clients)
                 {
-                    userList.AppendLine($"- {client.Username} ({((IPEndPoint)client.Client.Client.RemoteEndPoint).ToString()})");
+                    userList.AppendLine($"- {client.Username} ({(client.Client.Client.RemoteEndPoint?.ToString() ?? "unknown")})");
                 }
             }
         }
@@ -761,7 +761,7 @@ static void ListUsers(SslStream stream, bool isAdmin)
     else
     {
         // For regular users, just show users in their current room
-        ClientInfo clientInfo = null;
+        ClientInfo? clientInfo = null;
 
         lock (clientLock)
         {
@@ -792,7 +792,7 @@ static void ListUsers(SslStream stream, bool isAdmin)
 // Admin command to kick a user
 static void KickUser(string username, SslStream stream)
 {
-    ClientInfo targetClient = null;
+    ClientInfo? targetClient = null;
 
     // Find the user across all rooms
     lock (roomsLock)
@@ -845,7 +845,7 @@ static void DeleteRoom(string roomName, SslStream stream)
 
     lock (roomsLock)
     {
-        if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom room))
+        if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom? room))
         {
             SendResponse(stream, $"Room '{roomName}' does not exist.");
             return;
@@ -973,7 +973,7 @@ static X509Certificate2 GetServerCertificate()
     {
         try
         {
-            return new X509Certificate2(certificatePath, certificatePassword);
+            return X509CertificateLoader.LoadPkcs12FromFile(certificatePath, certificatePassword);
         }
         catch (Exception ex)
         {
@@ -1001,14 +1001,14 @@ static X509Certificate2 GetServerCertificate()
     }
 }
 
-static void HandleSecureClient(object state)
+static void HandleSecureClient(object? state)
 {
-    var clientState = (SecureClientState)state;
+    var clientState = (SecureClientState)state!;
     TcpClient tcpClient = clientState.Client;
-    SslStream sslStream = null;
-    string username = null;
+    SslStream? sslStream = null;
+    string? username = null;
     bool isAuthenticated = false;
-    ClientInfo clientInfo = null;
+    ClientInfo? clientInfo = null;
 
     try
     {
@@ -1022,7 +1022,7 @@ static void HandleSecureClient(object state)
             clientCertificateRequired: false,
             checkCertificateRevocation: true);
 
-        Console.WriteLine($"Secure connection established with {((IPEndPoint)tcpClient.Client.RemoteEndPoint).ToString()}");
+        Console.WriteLine($"Secure connection established with {(tcpClient.Client.RemoteEndPoint?.ToString() ?? "unknown")}");
 
         // Send welcome message with authentication instructions
         string welcomeMsg = "Welcome to Secure TCP server!\r\nPlease authenticate using:\r\n/login username:password\r\n/register username:password";
@@ -1125,6 +1125,8 @@ static void HandleSecureClient(object state)
                 TCPServer.SendResponse(sslStream, response);
             }
         }
+
+        if (clientInfo == null) return; // not reachable: auth loop only exits once authenticated
 
         // Add to client list only after authentication
         lock (clientLock)
@@ -1347,7 +1349,7 @@ static void HandleSecureClient(object state)
             else
             {
                 // Broadcast the message to everyone in the room
-                clientInfo.CurrentRoom.BroadcastMessage(username, message);
+                clientInfo.CurrentRoom.BroadcastMessage(clientInfo.Username, message);
 
                 // Echo back to sender with room prefix
                 string echoResponse = $"[{clientInfo.CurrentRoom.Name}] You: {message}";
@@ -1487,9 +1489,9 @@ class MessageReader
 class SyntheticClient
 {
     public string Name { get; }
-    public TcpClient Tcp;
-    public SslStream Ssl;
-    public MessageReader Reader;
+    public TcpClient Tcp = null!;
+    public SslStream Ssl = null!;
+    public MessageReader Reader = null!;
     public int ReceivedCount;
     public int SentChatCount;
     public volatile bool Connected;
@@ -1497,7 +1499,7 @@ class SyntheticClient
     public volatile bool AuthComplete;
 
     private volatile bool running;
-    private Thread readerThread;
+    private Thread readerThread = null!;
     private readonly string password;
 
     public SyntheticClient(string name, string password)
@@ -1715,6 +1717,6 @@ class ClientInfo
 
 class SecureClientState
 {
-    public TcpClient Client { get; set; }
-    public X509Certificate2 Certificate { get; set; }
+    public TcpClient Client { get; set; } = null!;
+    public X509Certificate2 Certificate { get; set; } = null!;
 }
