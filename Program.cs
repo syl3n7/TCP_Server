@@ -103,7 +103,7 @@ class TCPServer
                         var c = clients[i];
                         if (c?.Connected != true) return;
                         int roomIdx = RoomIndexForClient(i, perRoom, remainder, roomCount);
-                        c.Send($"/join-room {roomNames[roomIdx]}");
+                        c.SendJson(new { t = "join", room = roomNames[roomIdx] });
                     });
 
                     // wait until every room has its expected member count
@@ -1037,6 +1037,9 @@ class TCPServer
                 string? message = reader.Next();
                 if (message == null) return; // Client disconnected
 
+                message = TranslateJson(message);
+                if (message.Length == 0) continue;
+
                 // Rest of authentication code remains the same but using sslStream instead of stream
                 if (message.StartsWith("/login "))
                 {
@@ -1143,6 +1146,10 @@ class TCPServer
             while (true)
             {
                 string? message = reader.Next();
+
+                message = TranslateJson(message);
+                if (message.Length == 0) continue;
+
                 if (message == null) break; // Client disconnected
 
                 Console.WriteLine($"Received from {username} in room '{clientInfo.CurrentRoom.Name}': {message}");
@@ -1419,6 +1426,32 @@ class TCPServer
         SendResponse(stream, JsonSerializer.Serialize(obj, JsonOpts));
     }
 
+    // New clients send JSON; translate it to the text commands the rest of the server
+    // already understands. Not JSON -> returned unchanged (old clients). Unknown "t" -> "" (ignored).
+    static string TranslateJson(string line)
+    {
+        if (line.Length == 0 || line[0] != '{') return line;
+        try
+        {
+            using var doc = JsonDocument.Parse(line);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return line;
+            string Get(string key) =>
+                root.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? "") : "";
+
+            switch (Get("t"))
+            {
+                case "login":    return $"/login {Get("user")}:{Get("pass")}";
+                case "register": return $"/register {Get("user")}:{Get("pass")}";
+                case "msg":      return Get("body");
+                case "join":     return $"/join-room {Get("room")}";
+                case "dm":       return $"/dm {Get("to")} {Get("body")}";
+                default:         return "";
+            }
+        }
+        catch (JsonException) { return line; }
+    }
+
     static bool PassesRateLimit(ClientInfo ci, SslStream stream)
     {
         // only while an admin /synth-test is running
@@ -1551,7 +1584,7 @@ class SyntheticClient
             // Send /register right after handshake. The server processes the
             // welcome and this command in whatever order they arrive; TLS is
             // full-duplex so no ordering issue.
-            TCPServer.SendResponse(Ssl, $"/register {Name}:{password}");
+            TCPServer.SendJson(Ssl, new { t = "register", user = Name, pass = password });
 
             // Wait for the reader thread to observe the auth reply.
             var deadline = DateTime.UtcNow.AddSeconds(3);
@@ -1590,7 +1623,7 @@ class SyntheticClient
                     {
                         Errors++;
                         // fallback to login (handy if the same run ID collides)
-                        Send($"/login {Name}:{password}");
+                        SendJson(new { t = "login", user = Name, pass = password });
                         continue;
                     }
                     continue; // welcome lines etc.
@@ -1623,10 +1656,17 @@ class SyntheticClient
         }
     }
 
+    public void SendJson(object obj)
+    {
+        if (!Connected) return;
+        try { TCPServer.SendJson(Ssl, obj); }
+        catch { Errors++; Connected = false; }
+    }
+
     public void SendChat(string msg)
     {
         if (!Connected) return;
-        Send(msg);
+        SendJson(new { t = "msg", body = msg });   // ← was Send(msg)
         Interlocked.Increment(ref SentChatCount);
     }
 
