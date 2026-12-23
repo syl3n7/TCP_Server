@@ -1355,6 +1355,15 @@ class TCPServer
                     // Echo back to sender with room prefix
                     string echoResponse = $"[{clientInfo.CurrentRoom.Name}] You: {message}";
                     TCPServer.SendResponse(sslStream, echoResponse);
+
+                    TCPServer.SendResponse(sslStream, echoResponse);
+                    TCPServer.SendJson(sslStream, new Evt
+                    {
+                        T = "msg",
+                        Room = clientInfo.CurrentRoom.Name,
+                        From = clientInfo.Username,
+                        Body = message
+                    });
                 }
             }
         }

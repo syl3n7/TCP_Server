@@ -179,10 +179,25 @@ function renderPlain(raw) {
 // until a newline. If an older server sends no newline, flush after a short idle.
 let rxBuf = '', rxTimer = null;
 
+function renderJson(m) {
+  switch (m.t) {
+    case 'msg': return renderChat(m.room, m.from, m.body);
+    case 'sys': return renderChat(m.room, 'Server', m.body);
+    case 'err': return appendLine('* ' + (m.body ?? 'error'), 'err');
+    default:    return appendLine(JSON.stringify(m), 'sys');
+  }
+}
+
 function renderLine(raw) {
   raw = raw.replace(/\r/g, '');
   if (!raw.trim()) return;
-  if (raw.startsWith('{')) return; // preparing json implementation
+  if (raw.startsWith('{')) {
+  let m = null;
+  try { m = JSON.parse(raw); } catch {}
+  if (m) return renderJson(m);
+}
+if (CHAT_RE.test(raw)) return;   // text copy of a message that also arrives as JSON
+
   const m = raw.match(CHAT_RE);
   if (m) renderChat(m[1], m[2], m[3]);
   else renderPlain(raw);
