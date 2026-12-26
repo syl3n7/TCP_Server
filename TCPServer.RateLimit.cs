@@ -1,0 +1,22 @@
+using System;
+using System.Net.Security;
+
+static partial class TCPServer
+{
+    const int LIMIT_CLIENT = 60, LIMIT_CLIENT_ROOM = 20, LIMIT_ROOM = 300;
+
+    static bool PassesRateLimit(ClientInfo ci, ChatRoom room, SslStream stream)
+    {
+        if (synthTestRunning && ci.Username.StartsWith("synth_")) return true;
+        var now = DateTime.UtcNow;
+        if ((now - ci.LastMessageTime).TotalSeconds > 60) { ci.LastMessageTime = now; ci.MessageCount = 0; }
+        if (++ci.MessageCount > LIMIT_CLIENT) { SendResponse(stream, "Rate limit: slow_down_global"); return false; }
+        ci.RoomRate.TryGetValue(room.Name, out var rr);
+        if ((now - rr.start).TotalSeconds > 60) rr = (now, 0);
+        rr.count++;
+        ci.RoomRate[room.Name] = rr;
+        if (rr.count > LIMIT_CLIENT_ROOM) { SendResponse(stream, $"Rate limit: slow_down_room {room.Name}"); return false; }
+        if (!room.TryRoomRateLimit(LIMIT_ROOM)) { SendResponse(stream, $"Rate limit: room_busy {room.Name}"); return false; }
+        return true;
+    }
+}

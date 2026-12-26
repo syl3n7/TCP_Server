@@ -1,0 +1,66 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Net.Security;
+
+static partial class TCPServer
+{
+    internal static void SendResponse(SslStream stream, string message)
+    {
+        byte[] responseBytes = Encoding.UTF8.GetBytes(message + "\n");
+        lock (stream)
+        {
+            stream.Write(responseBytes, 0, responseBytes.Length);
+        }
+    }
+    internal static void SendJson(SslStream stream, object obj)
+    {
+        SendResponse(stream, JsonSerializer.Serialize(obj, JsonOpts));
+    }
+    static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    };
+    static string TranslateJson(string line, out string? room)
+    {
+        room = null;
+        if (line.Length == 0 || line[0] != '{') return line;
+        try
+        {
+            using var doc = JsonDocument.Parse(line);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return line;
+            string Get(string key) =>
+                root.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? "") : "";
+
+            switch (Get("t"))
+            {
+                case "login":    return $"/login {Get("user")}:{Get("pass")}";
+                case "register": return $"/register {Get("user")}:{Get("pass")}";
+                case "msg":
+                    string rm = Get("room");
+                    if (rm.Length > 0) room = rm;      // chat goes to this room (must be a member)
+                    return Get("body");
+                case "join":     return $"/join {Get("room")}";    // additive: keeps your other rooms
+                case "leave":    return $"/leave {Get("room")}";
+                case "dm":       return $"/dm {Get("to")} {Get("body")}";
+                default:         return "";
+            }
+        }
+        catch (JsonException) { return line; }
+    }
+    static void LogMessage(string username, string roomName, string message)
+    {
+        try
+        {
+            string logEntry = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} | {username} | {roomName} | {message}";
+            File.AppendAllText("chat_log.txt", logEntry + Environment.NewLine);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error logging message: {ex.Message}");
+        }
+    }
+}
