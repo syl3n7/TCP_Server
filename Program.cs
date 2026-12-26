@@ -103,7 +103,7 @@ class TCPServer
                         var c = clients[i];
                         if (c?.Connected != true) return;
                         int roomIdx = RoomIndexForClient(i, perRoom, remainder, roomCount);
-                        c.SendJson(new { t = "join", room = roomNames[roomIdx] });
+                        c.Send($"/join-room {roomNames[roomIdx]}");
                     });
 
                     // wait until every room has its expected member count
@@ -615,7 +615,9 @@ class TCPServer
         help.AppendLine("/help - Show this help message");
         help.AppendLine("/logout or /quit - Disconnect from the server");
         help.AppendLine("/create-room [roomName] - Create a new chat room");
-        help.AppendLine("/join-room [roomName] - Join an existing chat room");
+        help.AppendLine("/join-room [roomName] - Switch to an existing chat room (leaves the current one)");
+        help.AppendLine("/join [roomName] - Join a room and stay in your other rooms");
+        help.AppendLine("/leave [roomName] - Leave one room (you keep the others)");
         help.AppendLine("/list-rooms - List all available chat rooms");
         help.AppendLine("/dm [username] [message] - Send a direct message to a user");
         help.AppendLine("/users - List users in your current room");
@@ -674,6 +676,7 @@ class TCPServer
                 // Announce departure from current room
                 clientInfo.CurrentRoom.BroadcastMessage("Server", $"{clientInfo.Username} has left the room.");
                 clientInfo.CurrentRoom.RemoveClient(clientInfo);
+                SendJson(stream, new Evt { T = "left", Room = clientInfo.CurrentRoom.Name });
             }
 
             // Add to new room
@@ -681,7 +684,60 @@ class TCPServer
             clientInfo.CurrentRoom = targetRoom;
 
             SendResponse(stream, $"You have joined the room '{roomName}'.");
+            SendJson(stream, new Evt { T = "joined", Room = targetRoom.Name });
             targetRoom.BroadcastMessage("Server", $"{clientInfo.Username} has joined the room.");
+        }
+    }
+
+    // Multi-room: join WITHOUT leaving the rooms you are already in. The new room becomes the active one.
+    static void JoinRoomAdditive(string roomName, ClientInfo ci, SslStream stream)
+    {
+        lock (roomsLock)
+        {
+            if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom? room))
+            {
+                SendResponse(stream, $"Room '{roomName}' does not exist.");
+                return;
+            }
+
+            bool already = ci.RoomNames().Contains(room.Name.ToLower());
+            room.AddClient(ci);
+            ci.CurrentRoom = room;
+
+            SendJson(stream, new Evt { T = "joined", Room = room.Name });
+            if (!already)
+            {
+                SendResponse(stream, $"You have joined the room '{room.Name}'.");
+                room.BroadcastMessage("Server", $"{ci.Username} has joined the room.");
+            }
+        }
+    }
+
+    static void LeaveRoom(string roomName, ClientInfo ci, SslStream stream)
+    {
+        lock (roomsLock)
+        {
+            if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom? room) ||
+                !ci.RoomNames().Contains(room.Name.ToLower()))
+            {
+                SendResponse(stream, $"You are not in room '{roomName}'.");
+                return;
+            }
+
+            if (ci.RoomNames().Count <= 1)
+            {
+                SendResponse(stream, "You can't leave your only room.");
+                return;
+            }
+
+            room.RemoveClient(ci);
+            room.BroadcastMessage("Server", $"{ci.Username} has left the room.");
+
+            if (ci.CurrentRoom == room)   // active room gone -> fall back to one you are still in
+                ci.CurrentRoom = chatRooms[ci.RoomNames().First()];
+
+            SendJson(stream, new Evt { T = "left", Room = room.Name });
+            SendResponse(stream, $"You have left the room '{room.Name}'.");
         }
     }
 
@@ -862,7 +918,9 @@ class TCPServer
                 // Move client
                 room.RemoveClient(client);
                 generalRoom.AddClient(client);
-                client.CurrentRoom = generalRoom;
+                if (client.CurrentRoom == room) client.CurrentRoom = generalRoom;
+                SendJson(client.Stream, new Evt { T = "left", Room = room.Name });
+                SendJson(client.Stream, new Evt { T = "joined", Room = generalRoom.Name });
             }
 
             // Remove room
@@ -1037,7 +1095,7 @@ class TCPServer
                 string? message = reader.Next();
                 if (message == null) return; // Client disconnected
 
-                message = TranslateJson(message);
+                message = TranslateJson(message, out _);
                 if (message.Length == 0) continue;
 
                 // Rest of authentication code remains the same but using sslStream instead of stream
@@ -1141,23 +1199,37 @@ class TCPServer
 
             // Announce new user to the room
             clientInfo.CurrentRoom.BroadcastMessage("Server", $"{username} has joined the room.");
+            SendJson(sslStream, new Evt { T = "joined", Room = clientInfo.CurrentRoom.Name });
 
             // Regular communication after authentication
             while (true)
             {
                 string? message = reader.Next();
-
-                message = TranslateJson(message);
-                if (message.Length == 0) continue;
-
                 if (message == null) break; // Client disconnected
 
-                Console.WriteLine($"Received from {username} in room '{clientInfo.CurrentRoom.Name}': {message}");
+                message = TranslateJson(message, out string? targetRoomName);
+                if (message.Length == 0) continue;
 
-                if (!PassesRateLimit(clientInfo, sslStream)) continue;
+                // Which room is this for? JSON chat names one; everything else uses the active room.
+                ChatRoom activeRoom = clientInfo.CurrentRoom;
+                if (targetRoomName != null)
+                {
+                    ChatRoom? named;
+                    lock (roomsLock) { chatRooms.TryGetValue(targetRoomName.ToLower(), out named); }
+                    if (named == null || !clientInfo.RoomNames().Contains(named.Name.ToLower()))
+                    {
+                        SendJson(sslStream, new Evt { T = "err", Room = targetRoomName, Body = "You are not in that room." });
+                        continue;
+                    }
+                    activeRoom = named;
+                }
+
+                Console.WriteLine($"Received from {username} in room '{activeRoom.Name}': {message}");
+
+                if (!PassesRateLimit(clientInfo, activeRoom, sslStream)) continue;
 
                 // Log the message
-                LogMessage(clientInfo.Username, clientInfo.CurrentRoom.Name, message);
+                LogMessage(clientInfo.Username, activeRoom.Name, message);
 
                 // Check if message is a command
                 if (message.StartsWith("/"))
@@ -1239,6 +1311,20 @@ class TCPServer
                                 JoinRoom(parameter, clientInfo, sslStream);
                             else
                                 SendResponse(sslStream, "Usage: /join-room roomName");
+                            break;
+
+                        case "/join":
+                            if (!string.IsNullOrWhiteSpace(parameter))
+                                JoinRoomAdditive(parameter.Trim(), clientInfo, sslStream);
+                            else
+                                SendResponse(sslStream, "Usage: /join roomName");
+                            break;
+
+                        case "/leave":
+                            if (!string.IsNullOrWhiteSpace(parameter))
+                                LeaveRoom(parameter.Trim(), clientInfo, sslStream);
+                            else
+                                SendResponse(sslStream, "Usage: /leave roomName");
                             break;
 
                         case "/list-rooms":
@@ -1357,15 +1443,15 @@ class TCPServer
                 else
                 {
                     // Broadcast the message to everyone in the room
-                    clientInfo.CurrentRoom.BroadcastMessage(clientInfo.Username, message);
+                    activeRoom.BroadcastMessage(clientInfo.Username, message);
 
                     // Echo back to sender with room prefix
-                    string echoResponse = $"[{clientInfo.CurrentRoom.Name}] You: {message}";
+                    string echoResponse = $"[{activeRoom.Name}] You: {message}";
                     TCPServer.SendResponse(sslStream, echoResponse);
                     TCPServer.SendJson(sslStream, new Evt
                     {
                         T = "msg",
-                        Room = clientInfo.CurrentRoom.Name,
+                        Room = activeRoom.Name,
                         From = clientInfo.Username,
                         Body = message
                     });
@@ -1383,10 +1469,13 @@ class TCPServer
             {
                 lock (roomsLock)
                 {
-                    if (clientInfo.CurrentRoom != null)
+                    foreach (var roomName in clientInfo.RoomNames())
                     {
-                        clientInfo.CurrentRoom.RemoveClient(clientInfo);
-                        clientInfo.CurrentRoom.BroadcastMessage("Server", $"{username} has left the room.");
+                        if (chatRooms.TryGetValue(roomName, out ChatRoom? room))
+                        {
+                            room.RemoveClient(clientInfo);
+                            room.BroadcastMessage("Server", $"{username} has left the room.");
+                        }
                     }
                 }
             }
@@ -1428,8 +1517,9 @@ class TCPServer
 
     // New clients send JSON; translate it to the text commands the rest of the server
     // already understands. Not JSON -> returned unchanged (old clients). Unknown "t" -> "" (ignored).
-    static string TranslateJson(string line)
+    static string TranslateJson(string line, out string? room)
     {
+        room = null;
         if (line.Length == 0 || line[0] != '{') return line;
         try
         {
@@ -1443,8 +1533,12 @@ class TCPServer
             {
                 case "login":    return $"/login {Get("user")}:{Get("pass")}";
                 case "register": return $"/register {Get("user")}:{Get("pass")}";
-                case "msg":      return Get("body");
-                case "join":     return $"/join-room {Get("room")}";
+                case "msg":
+                    string rm = Get("room");
+                    if (rm.Length > 0) room = rm;      // chat goes to this room (must be a member)
+                    return Get("body");
+                case "join":     return $"/join {Get("room")}";    // additive: keeps your other rooms
+                case "leave":    return $"/leave {Get("room")}";
                 case "dm":       return $"/dm {Get("to")} {Get("body")}";
                 default:         return "";
             }
@@ -1452,13 +1546,12 @@ class TCPServer
         catch (JsonException) { return line; }
     }
 
-    static bool PassesRateLimit(ClientInfo ci, SslStream stream)
+    static bool PassesRateLimit(ClientInfo ci, ChatRoom room, SslStream stream)
     {
         // only while an admin /synth-test is running
         if (synthTestRunning && ci.Username.StartsWith("synth_")) return true;
 
         var now = DateTime.UtcNow;
-        var room = ci.CurrentRoom;
 
         // 1. per client, all rooms
         if ((now - ci.LastMessageTime).TotalSeconds > 60) { ci.LastMessageTime = now; ci.MessageCount = 0; }
@@ -1718,11 +1811,13 @@ class ChatRoom
         {
             if (!clients.Contains(client)) clients.Add(client);
         }
+        lock (client.Rooms) client.Rooms.Add(Name.ToLower());
     }
 
     public void RemoveClient(ClientInfo client)
     {
         lock (sync) { clients.Remove(client); }
+        lock (client.Rooms) client.Rooms.Remove(Name.ToLower());
     }
 
     public void BroadcastMessage(string sender, string message)
@@ -1774,6 +1869,8 @@ class ClientInfo
     public DateTime LastMessageTime { get; set; } = DateTime.MinValue;
     public int MessageCount { get; set; } = 0;
     public Dictionary<string, (DateTime start, int count)> RoomRate { get; } = new();
+    public HashSet<string> Rooms { get; } = new();   // lowercase names of EVERY room this client is in
+    public List<string> RoomNames() { lock (Rooms) { return Rooms.ToList(); } }
 
     public ClientInfo(TcpClient client, SslStream stream, string username, ChatRoom room)
     {
