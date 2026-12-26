@@ -1,0 +1,320 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using MySqlConnector;
+
+static partial class TCPServer
+{
+    static void SetupDatabaseConfiguration()
+    {
+        DbConfig config;
+
+        // Check if config file exists
+        if (File.Exists(configPath))
+        {
+            try
+            {
+                // Load existing configuration
+                string jsonContent = File.ReadAllText(configPath);
+                config = JsonSerializer.Deserialize<DbConfig>(jsonContent) ?? new DbConfig();
+                Console.WriteLine("Database configuration loaded from file.");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error loading configuration file: {ex.Message}");
+                config = GetConfigFromUser();
+                SaveConfigToFile(config);
+            }
+        }
+        else
+        {
+            // Configuration file doesn't exist, get from user
+            Console.WriteLine("No database configuration found. Please provide MariaDB connection details:");
+            config = GetConfigFromUser();
+            SaveConfigToFile(config);
+        }
+
+        // Build connection string
+        connectionString = $"Server={config.Server};Port={config.Port};Database={config.Database};User ID={config.Username};Password={config.Password};";
+
+        // Test connection
+        if (TestDatabaseConnection())
+        {
+            Console.WriteLine("Database connection successful!");
+        }
+        else
+        {
+            Console.WriteLine("Failed to connect to the database. Please check your configuration.");
+            Console.WriteLine("Would you like to reconfigure? (y/n)");
+            string response = Console.ReadLine()?.ToLower() ?? "";
+            if (response == "y")
+            {
+                // Let user reconfigure without deleting file first
+                config = GetConfigFromUser();
+                SaveConfigToFile(config);
+                // Test the new configuration
+                connectionString = $"Server={config.Server};Port={config.Port};Database={config.Database};User ID={config.Username};Password={config.Password};";
+                if (!TestDatabaseConnection())
+                {
+                    Console.WriteLine("Still unable to connect. Please check your MariaDB server.");
+                    Environment.Exit(1); // Exit application
+                }
+            }
+            else
+            {
+                Console.WriteLine("Cannot continue without database connection. Exiting.");
+                Environment.Exit(1);
+            }
+        }
+    }
+    static DbConfig GetConfigFromUser()
+    {
+        DbConfig config = new DbConfig();
+
+        Console.Write("Server address (default: localhost): ");
+        string server = Console.ReadLine() ?? "";
+        config.Server = string.IsNullOrWhiteSpace(server) ? "localhost" : server;
+
+        Console.Write("Port (default: 3306): ");
+        string portStr = Console.ReadLine() ?? "";
+        if (!int.TryParse(portStr, out int port) && !string.IsNullOrWhiteSpace(portStr))
+        {
+            port = 3306;
+        }
+        config.Port = string.IsNullOrWhiteSpace(portStr) ? 3306 : port;
+
+        Console.Write("Database name: ");
+        config.Database = Console.ReadLine() ?? "";
+        while (string.IsNullOrWhiteSpace(config.Database))
+        {
+            Console.Write("Database name cannot be empty. Please enter a database name: ");
+            config.Database = Console.ReadLine() ?? "";
+        }
+
+        Console.Write("Username: ");
+        config.Username = Console.ReadLine() ?? "";
+        while (string.IsNullOrWhiteSpace(config.Username))
+        {
+            Console.Write("Username cannot be empty. Please enter a username: ");
+            config.Username = Console.ReadLine() ?? "";
+        }
+
+        Console.Write("Password: ");
+        config.Password = GetPasswordFromConsole();
+
+        return config;
+    }
+    static string GetPasswordFromConsole()
+    {
+        string password = "";
+        ConsoleKeyInfo key;
+
+        do
+        {
+            key = Console.ReadKey(true);
+
+            // Ignore any control key like Ctrl or Alt
+            if (!char.IsControl(key.KeyChar))
+            {
+                password += key.KeyChar;
+                Console.Write("*");
+            }
+            // Handle backspace
+            else if (key.Key == ConsoleKey.Backspace && password.Length > 0)
+            {
+                password = password.Substring(0, password.Length - 1);
+                Console.Write("\b \b");
+            }
+        } while (key.Key != ConsoleKey.Enter);
+
+        Console.WriteLine();
+        return password;
+    }
+    static void SaveConfigToFile(DbConfig config)
+    {
+        try
+        {
+            var options = new JsonSerializerOptions { WriteIndented = true };
+            string jsonString = JsonSerializer.Serialize(config, options);
+            File.WriteAllText(configPath, jsonString);
+            Console.WriteLine($"Configuration saved to {configPath}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error saving configuration: {ex.Message}");
+        }
+    }
+    static bool TestDatabaseConnection()
+    {
+        try
+        {
+            using (var connection = new MySqlConnection(connectionString))
+            {
+                connection.Open();
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Connection test failed: {ex.Message}");
+            return false;
+        }
+    }
+    static void InitializeDatabase()
+    {
+        try
+        {
+            using (var connection = new MySqlConnection(connectionString))
+            {
+                connection.Open();
+
+                // Create users table if it doesn't exist
+                string createTableSql = @"
+                    CREATE TABLE IF NOT EXISTS users (
+                        id INT AUTO_INCREMENT PRIMARY KEY,
+                        username VARCHAR(50) NOT NULL UNIQUE,
+                        password_hash VARCHAR(64) NOT NULL,
+                        salt VARCHAR(64) NOT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )";
+
+                using (var command = new MySqlCommand(createTableSql, connection))
+                {
+                    command.ExecuteNonQuery();
+                }
+
+                // Check if admin user exists, if not create it
+                string checkAdminSql = "SELECT COUNT(*) FROM users WHERE username = 'admin'";
+                using (var command = new MySqlCommand(checkAdminSql, connection))
+                {
+                    long adminCount = Convert.ToInt64(command.ExecuteScalar());
+                    if (adminCount == 0)
+                    {
+                        // Create default admin user
+                        string salt = GenerateSalt();
+                        string passwordHash = HashPassword("senha123", salt);
+
+                        string insertAdminSql = @"
+                            INSERT INTO users (username, password_hash, salt)
+                            VALUES (@username, @passwordHash, @salt)";
+
+                        using (var insertCommand = new MySqlCommand(insertAdminSql, connection))
+                        {
+                            insertCommand.Parameters.AddWithValue("@username", "admin");
+                            insertCommand.Parameters.AddWithValue("@passwordHash", passwordHash);
+                            insertCommand.Parameters.AddWithValue("@salt", salt);
+                            insertCommand.ExecuteNonQuery();
+                        }
+
+                        Console.WriteLine("Default admin user created");
+                    }
+                }
+
+                Console.WriteLine("Database initialization completed");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Database initialization error: {ex.Message}");
+        }
+    }
+    static string GenerateSalt()
+    {
+        byte[] saltBytes = new byte[32];
+        using (var rng = RandomNumberGenerator.Create())
+        {
+            rng.GetBytes(saltBytes);
+        }
+        return Convert.ToBase64String(saltBytes);
+    }
+    static string HashPassword(string password, string salt)
+    {
+        using (SHA256 sha256 = SHA256.Create())
+        {
+            byte[] bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(password + salt));
+            return BitConverter.ToString(bytes).Replace("-", "").ToLower();
+        }
+    }
+    static bool ValidateUserFromDatabase(string username, string password)
+    {
+        try
+        {
+            using (var connection = new MySqlConnection(connectionString))
+            {
+                connection.Open();
+                string sql = "SELECT password_hash, salt FROM users WHERE username = @username";
+
+                using (var command = new MySqlCommand(sql, connection))
+                {
+                    command.Parameters.AddWithValue("@username", username);
+
+                    using (var reader = command.ExecuteReader())
+                    {
+                        if (reader.Read())
+                        {
+                            string storedHash = reader.GetString("password_hash");
+                            string salt = reader.GetString("salt");
+                            string computedHash = HashPassword(password, salt);
+
+                            return storedHash == computedHash;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Database error in ValidateUserFromDatabase: {ex.Message}");
+            return false;
+        }
+    }
+    static bool RegisterUserToDatabase(string username, string password)
+    {
+        if (username.Equals("server", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            using (var connection = new MySqlConnection(connectionString))
+            {
+                connection.Open();
+
+                // Check if username already exists
+                string checkSql = "SELECT COUNT(*) FROM users WHERE username = @username";
+                using (var checkCommand = new MySqlCommand(checkSql, connection))
+                {
+                    checkCommand.Parameters.AddWithValue("@username", username);
+                    long userCount = Convert.ToInt64(checkCommand.ExecuteScalar());
+                    if (userCount > 0)
+                    {
+                        return false;
+                    }
+                }
+
+                // Username doesn't exist, create new user
+                string salt = GenerateSalt();
+                string passwordHash = HashPassword(password, salt);
+
+                string insertSql = @"
+                    INSERT INTO users (username, password_hash, salt)
+                    VALUES (@username, @passwordHash, @salt)";
+
+                using (var command = new MySqlCommand(insertSql, connection))
+                {
+                    command.Parameters.AddWithValue("@username", username);
+                    command.Parameters.AddWithValue("@passwordHash", passwordHash);
+                    command.Parameters.AddWithValue("@salt", salt);
+
+                    int rowsAffected = command.ExecuteNonQuery();
+                    return rowsAffected > 0;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Database error in RegisterUserToDatabase: {ex.Message}");
+            return false;
+        }
+    }
+}
