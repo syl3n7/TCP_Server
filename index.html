@@ -48,10 +48,22 @@
   .commands button{text-align:left;font-family:var(--mono);font-size:12px;padding:9px 12px;color:var(--muted)}
   .commands button:hover:not(:disabled){color:var(--text)}
   main{display:flex;flex-direction:column;min-height:0;min-width:0}
-  #log{flex:1;overflow-y:auto;padding:18px 22px;display:flex;flex-direction:column;gap:3px;
-       font-family:var(--mono);font-size:13px;line-height:1.55;scroll-behavior:smooth}
-  #log::-webkit-scrollbar{width:8px}
-  #log::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
+  .tabs{display:flex;gap:2px;padding:8px 12px 0;background:var(--bg-elev);
+        border-bottom:1px solid var(--border);overflow-x:auto;flex-shrink:0}
+  .tab{display:flex;align-items:center;gap:7px;padding:8px 12px;border:1px solid transparent;
+       border-bottom:0;border-radius:var(--radius) var(--radius) 0 0;color:var(--muted);
+       font-size:13px;white-space:nowrap;cursor:pointer;user-select:none}
+  .tab:hover{color:var(--text)}
+  .tab.active{background:var(--bg);color:var(--text);border-color:var(--border);margin-bottom:-1px}
+  .tab .badge{background:var(--accent);color:#fff;border-radius:10px;padding:0 6px;font-size:11px;line-height:17px}
+  .tab .x{opacity:.45;padding:0 2px;border-radius:4px}
+  .tab .x:hover{opacity:1;color:var(--err)}
+  #logs{flex:1;min-height:0;display:flex}
+  .tablog{flex:1;display:none;overflow-y:auto;padding:18px 22px;flex-direction:column;gap:3px;
+          font-family:var(--mono);font-size:13px;line-height:1.55}
+  .tablog.active{display:flex}
+  .tablog::-webkit-scrollbar{width:8px}
+  .tablog::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px}
   .line{white-space:pre-wrap;word-wrap:break-word;animation:fadein .15s ease}
   @keyframes fadein{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
   .line.sys{color:var(--muted);font-style:italic}
@@ -103,6 +115,18 @@
     </div>
 
     <div>
+      <div class="section-title">Rooms</div>
+      <div class="field">
+        <label for="roomName">Room name</label>
+        <input id="roomName" placeholder="e.g. dev" autocomplete="off">
+      </div>
+      <div class="btn-row">
+        <button id="joinBtn" onclick="joinRoom()">Join</button>
+        <button id="createBtn" onclick="createRoom()">Create + join</button>
+      </div>
+    </div>
+
+    <div>
       <div class="section-title">Quick commands</div>
       <div class="commands">
         <button onclick="send('/list-rooms')">/list-rooms</button>
@@ -113,7 +137,8 @@
   </aside>
 
   <main>
-    <div id="log"></div>
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <div id="logs"></div>
     <div class="composer">
       <input id="msg" placeholder="Type a message or command…" autocomplete="off">
       <button class="primary" onclick="sendMsg()">Send</button>
@@ -125,7 +150,8 @@
 let ws = null;
 let currentUser = '';
 const MAX_LINES = 2000;
-const log           = document.getElementById('log');
+const tabsEl        = document.getElementById('tabs');
+const logsEl        = document.getElementById('logs');
 const dot           = document.getElementById('dot');
 const statusText    = document.getElementById('statusText');
 const disconnectBtn = document.getElementById('disconnectBtn');
@@ -136,33 +162,122 @@ function setStatus(online) {
   disconnectBtn.disabled = !online;
 }
 
-function appendLine(text, cls) {
+/* ---------- tabs: one per conversation, all sharing the one WebSocket ---------- */
+const tabs = new Map();          // key -> { key, kind, room, title, tabEl, badgeEl, logEl, unread }
+let activeKey = 'system';
+
+const roomKey = room => 'room:' + room.toLowerCase();
+const activeTab = () => tabs.get(activeKey);
+
+function makeTab(key, kind, title, room) {
+  const tabEl = document.createElement('div');
+  tabEl.className = 'tab';
+  tabEl.setAttribute('role', 'tab');
+  tabEl.tabIndex = 0;
+
+  const label = document.createElement('span');
+  label.textContent = title;
+  const badgeEl = document.createElement('span');
+  badgeEl.className = 'badge';
+  badgeEl.hidden = true;
+  tabEl.append(label, badgeEl);
+
+  if (kind === 'room') {
+    const x = document.createElement('span');
+    x.className = 'x';
+    x.textContent = '×';
+    x.title = 'Leave room';
+    x.addEventListener('click', e => { e.stopPropagation(); sendJson({ t: 'leave', room }); });
+    tabEl.append(x);
+  }
+
+  const logEl = document.createElement('div');
+  logEl.className = 'tablog';
+
+  const tab = { key, kind, room, title, tabEl, badgeEl, logEl, unread: 0 };
+  tabEl.addEventListener('click', () => activate(key));
+  tabEl.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') activate(key); });
+  tabsEl.append(tabEl);
+  logsEl.append(logEl);
+  tabs.set(key, tab);
+  return tab;
+}
+
+function roomTab(room) {
+  return tabs.get(roomKey(room)) || makeTab(roomKey(room), 'room', room, room);
+}
+
+function activate(key) {
+  const tab = tabs.get(key);
+  if (!tab) return;
+  activeKey = key;
+  for (const t of tabs.values()) {
+    const on = t === tab;
+    t.tabEl.classList.toggle('active', on);
+    t.tabEl.setAttribute('aria-selected', on);
+    t.logEl.classList.toggle('active', on);
+  }
+  tab.unread = 0;
+  tab.badgeEl.hidden = true;
+  tab.logEl.scrollTop = tab.logEl.scrollHeight;
+  document.getElementById('msg').focus();
+}
+
+function removeRoomTab(room) {
+  const tab = tabs.get(roomKey(room));
+  if (!tab) return;
+  const wasActive = activeKey === tab.key;
+  tab.tabEl.remove();
+  tab.logEl.remove();
+  tabs.delete(tab.key);
+  if (wasActive) {
+    const next = [...tabs.values()].filter(t => t.kind === 'room').pop() || tabs.get('system');
+    activate(next.key);
+  }
+}
+
+function resetTabs() {
+  for (const t of tabs.values()) { t.tabEl.remove(); t.logEl.remove(); }
+  tabs.clear();
+  makeTab('system', 'system', 'system');
+  activate('system');
+}
+
+/* ---------- rendering ---------- */
+function addToLog(div, tab = activeTab()) {
+  const el = tab.logEl;
+  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  el.appendChild(div);
+  while (el.childElementCount > MAX_LINES) el.firstChild.remove();
+  if (atBottom || tab === activeTab()) el.scrollTop = el.scrollHeight;
+}
+
+function appendLine(text, cls, tab = activeTab()) {
   const div = document.createElement('div');
   div.className = 'line ' + (cls || '');
   div.textContent = text;
-  addToLog(div);
-}
-
-function addToLog(div) {
-  log.appendChild(div);
-  while (log.childElementCount > MAX_LINES) log.firstChild.remove();
-  log.scrollTop = log.scrollHeight;
+  addToLog(div, tab);
 }
 
 function renderChat(room, who, body) {
+  const tab = roomTab(room);
   const div = document.createElement('div');
   div.className = 'line msg';
   if (who === 'Server') {
     div.classList.add('sys');
-    div.textContent = `[${room}] ${body}`;
+    div.textContent = body;
   } else {
-    const r = document.createElement('span'); r.className = 'msg-room'; r.textContent = `[${room}] `;
     const u = document.createElement('span'); u.className = 'msg-user'; u.textContent = who + ': ';
     const b = document.createElement('span'); b.textContent = body;
-    div.append(r, u, b);
+    div.append(u, b);
     if (who === currentUser || who === 'You') div.classList.add('self');
+    if (tab !== activeTab()) {
+      tab.unread++;
+      tab.badgeEl.textContent = tab.unread > 99 ? '99+' : tab.unread;
+      tab.badgeEl.hidden = false;
+    }
   }
-  addToLog(div);
+  addToLog(div, tab);
 }
 
 const CHAT_RE = /^\[([^\]\n]+)\]\s+([^:\n]+):\s(.*)$/s;
@@ -172,20 +287,20 @@ function renderPlain(raw) {
   if (raw.startsWith('*')) cls = 'err';
   else if (raw.startsWith('Registration successful') || raw.startsWith('Login successful') || raw.includes('joined the')) cls = 'ok';
   else if (raw.startsWith('- ')) cls = 'list';
-  appendLine(raw, cls);
+  appendLine(raw, cls);               // answers to commands land in the tab you are looking at
 }
-
-// Server ends every message with '\n' (TCP may merge or split them), so buffer
-// until a newline. If an older server sends no newline, flush after a short idle.
-let rxBuf = '', rxTimer = null;
 
 function renderJson(m) {
   switch (m.t) {
-    case 'joined': case 'left': return;
-    case 'msg': return renderChat(m.room, m.from, m.body);
-    case 'sys': return renderChat(m.room, 'Server', m.body);
-    case 'err': return appendLine('* ' + (m.body ?? 'error'), 'err');
-    default:    return appendLine(JSON.stringify(m), 'sys');
+    case 'joined': return activate(roomTab(m.room).key);
+    case 'left':   return removeRoomTab(m.room);
+    case 'msg':    return renderChat(m.room, m.from, m.body);
+    case 'sys':    return renderChat(m.room, 'Server', m.body);
+    case 'err': {
+      const tab = m.room && tabs.get(roomKey(m.room));
+      return appendLine('* ' + (m.body ?? 'error'), 'err', tab || activeTab());
+    }
+    default:       return appendLine(JSON.stringify(m), 'sys');
   }
 }
 
@@ -193,16 +308,17 @@ function renderLine(raw) {
   raw = raw.replace(/\r/g, '');
   if (!raw.trim()) return;
   if (raw.startsWith('{')) {
-  let m = null;
-  try { m = JSON.parse(raw); } catch {}
-  if (m) return renderJson(m);
+    let m = null;
+    try { m = JSON.parse(raw); } catch {}
+    if (m) return renderJson(m);
+  }
+  if (CHAT_RE.test(raw)) return;      // text copy of a message that also arrives as JSON
+  renderPlain(raw);
 }
-if (CHAT_RE.test(raw)) return;   // text copy of a message that also arrives as JSON
 
-  const m = raw.match(CHAT_RE);
-  if (m) renderChat(m[1], m[2], m[3]);
-  else renderPlain(raw);
-}
+// Server ends every message with '\n' (TCP may merge or split them), so buffer
+// until a newline. If an older server sends no newline, flush after a short idle.
+let rxBuf = '', rxTimer = null;
 
 function flushRxBuf() {
   clearTimeout(rxTimer);
@@ -218,6 +334,7 @@ function appendMessage(chunk) {
   if (rxBuf) rxTimer = setTimeout(flushRxBuf, 150);
 }
 
+/* ---------- connection ---------- */
 function connect(mode) {
   // Cleanly close any previous connection first.
   if (ws) {
@@ -227,7 +344,7 @@ function connect(mode) {
     ws.close();
     ws = null;
   }
-  log.innerHTML = '';
+  resetTabs();
   rxBuf = '';
 
   const user = document.getElementById('user').value.trim();
@@ -255,7 +372,7 @@ function connect(mode) {
     if (ws !== thisWs) return;   // ← the critical guard
     flushRxBuf();
     setStatus(false);
-    appendLine('* disconnected', 'sys');
+    appendLine('* disconnected', 'sys', tabs.get('system'));
     ws = null;
   };
 
@@ -272,7 +389,7 @@ function disconnect() {
   ws = null;
   flushRxBuf();
   setStatus(false);
-  appendLine('* disconnected', 'sys');
+  appendLine('* disconnected', 'sys', tabs.get('system'));
 }
 
 function send(text) {
@@ -289,14 +406,43 @@ function sendMsg() {
   const inp = document.getElementById('msg');
   const t = inp.value.trim();
   if (!t) return;
-  if (t.startsWith('/')) send(t);            // commands stay text until M8
-  else sendJson({ t: 'msg', body: t });
+  if (t.startsWith('/')) {
+    send(t);                                   // commands stay text until M8
+  } else {
+    const tab = activeTab();
+    if (!tab || tab.kind !== 'room') return appendLine('* open a room tab to chat (join one on the left)', 'err');
+    sendJson({ t: 'msg', room: tab.room, body: t });
+  }
   inp.value = '';
   inp.focus();
 }
 
+/* ---------- rooms ---------- */
+function roomInput() {
+  const name = document.getElementById('roomName').value.trim();
+  if (!name) { appendLine('* enter a room name', 'err'); return null; }
+  if (/\s/.test(name)) { appendLine('* room names cannot contain spaces', 'err'); return null; }
+  return name;
+}
+
+function joinRoom() {
+  const name = roomInput();
+  if (name) { sendJson({ t: 'join', room: name }); document.getElementById('roomName').value = ''; }
+}
+
+function createRoom() {
+  const name = roomInput();
+  if (!name) return;
+  send('/create-room ' + name);                // one socket = ordered, so the join below runs after the create
+  sendJson({ t: 'join', room: name });
+  document.getElementById('roomName').value = '';
+}
+
 document.getElementById('msg').addEventListener('keydown', e => { if (e.key === 'Enter') sendMsg(); });
 document.getElementById('pass').addEventListener('keydown', e => { if (e.key === 'Enter') connect('login'); });
+document.getElementById('roomName').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(); });
+
+resetTabs();
 </script>
 </body>
 </html>
