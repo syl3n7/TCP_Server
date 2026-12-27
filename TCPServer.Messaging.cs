@@ -47,6 +47,10 @@ static partial class TCPServer
                     return Get("body");
                 case "join":     return $"/join {Get("room")}";    // additive: keeps your other rooms
                 case "leave":    return $"/leave {Get("room")}";
+                case "typing":
+                    string rm2 = Get("room");
+                    if (rm2.Length > 0) room = rm2;
+                    return "/typing";
                 case "dm":       return $"/dm {Get("to")} {Get("body")}";
                 default:         return "";
             }

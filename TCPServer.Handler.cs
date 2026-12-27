@@ -206,6 +206,15 @@ static partial class TCPServer
                     activeRoom = named;
                 }
 
+                // Fast-path typing indicator: no rate limit, no log, no console spam
+                if (message == "/typing")
+                {
+                    if ((DateTime.UtcNow - clientInfo.LastTypingTime).TotalMilliseconds < 500) continue;
+                    clientInfo.LastTypingTime = DateTime.UtcNow;
+                    activeRoom.BroadcastTyping(clientInfo.Username);
+                    continue;
+                }
+
                 Console.WriteLine($"Received from {username} in room '{activeRoom.Name}': {message}");
 
                 if (!PassesRateLimit(clientInfo, activeRoom, ws)) continue;

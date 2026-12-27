@@ -61,13 +61,15 @@
   <main>
     <div class="tabs" id="tabs" role="tablist"></div>
     <div id="logs"></div>
-    <div class="composer">
-      <input id="msg" placeholder="Type a message or command…" autocomplete="off">
-      <button class="primary" onclick="sendMsg()">Send</button>
+    <div class="composer-area">
+      <div class="typing-indicator" id="typingIndicator"></div>
+      <div class="composer">
+        <input id="msg" placeholder="Type a message or command…" autocomplete="off">
+        <button class="primary" onclick="sendMsg()">Send</button>
+      </div>
     </div>
   </main>
 </div>
-
 <script src="/app.js"></script>
 </body>
 </html>

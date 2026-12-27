@@ -7,6 +7,47 @@ const dot           = document.getElementById('dot');
 const statusText    = document.getElementById('statusText');
 const disconnectBtn = document.getElementById('disconnectBtn');
 
+/* ---------- typing state ---------- */
+const typingByRoom = new Map();      // roomKey -> Map<username, timeoutId>
+let lastTypingSent = 0;
+const TYPING_SEND_INTERVAL = 3000;   // ms between typing sends from this client
+const TYPING_DISPLAY_MS = 4000;      // ms before a typing indicator auto-clears
+
+function setTyping(room, user) {
+  const key = roomKey(room);
+  if (!typingByRoom.has(key)) typingByRoom.set(key, new Map());
+  const users = typingByRoom.get(key);
+  const existing = users.get(user);
+  if (existing) clearTimeout(existing);
+  const tid = setTimeout(() => {
+    users.delete(user);
+    updateTypingDisplay();
+  }, TYPING_DISPLAY_MS);
+  users.set(user, tid);
+  updateTypingDisplay();
+}
+
+function clearTyping(room, user) {
+  const key = roomKey(room);
+  const users = typingByRoom.get(key);
+  if (!users) return;
+  const tid = users.get(user);
+  if (tid) { clearTimeout(tid); users.delete(user); updateTypingDisplay(); }
+}
+
+function updateTypingDisplay() {
+  const el = document.getElementById('typingIndicator');
+  if (!el) return;
+  const tab = activeTab();
+  if (!tab || tab.kind !== 'room') { el.textContent = ''; return; }
+  const users = typingByRoom.get(roomKey(tab.room));
+  if (!users || users.size === 0) { el.textContent = ''; return; }
+  const names = [...users.keys()];
+  if (names.length === 1)      el.textContent = `${names[0]} is typing…`;
+  else if (names.length === 2) el.textContent = `${names[0]} and ${names[1]} are typing…`;
+  else                          el.textContent = `${names.length} people are typing…`;
+}
+
 function formatTime(iso) {
   if (!iso) return '';
   const d = new Date(iso);
@@ -78,6 +119,8 @@ function activate(key) {
   tab.unread = 0;
   tab.badgeEl.hidden = true;
   tab.logEl.scrollTop = tab.logEl.scrollHeight;
+  lastTypingSent = 0;     
+  updateTypingDisplay(); 
   document.getElementById('msg').focus();
 }
 
@@ -126,6 +169,7 @@ function renderChat(room, who, body, ts) {
     div.classList.add('sys');
     div.textContent = timeStr ? `[${timeStr}] ${body}` : body;
   } else {
+    clearTyping(room, who);
     if (timeStr) {
       const t = document.createElement('span');
       t.className = 'msg-time';
@@ -161,6 +205,7 @@ function renderJson(m) {
     case 'left':   return removeRoomTab(m.room);
     case 'msg':    return renderChat(m.room, m.from, m.body, m.ts);
     case 'sys':    return renderChat(m.room, 'Server', m.body, m.ts);
+    case 'typing': return setTyping(m.room, m.from); 
     case 'err': {
       const tab = m.room && tabs.get(roomKey(m.room));
       return appendLine('* ' + (m.body ?? 'error'), 'err', tab || activeTab());
@@ -303,6 +348,14 @@ function createRoom() {
   document.getElementById('roomName').value = '';
 }
 
+document.getElementById('msg').addEventListener('input', () => {
+  const tab = activeTab();
+  if (!tab || tab.kind !== 'room') return;
+  const now = Date.now();
+  if (now - lastTypingSent < TYPING_SEND_INTERVAL) return;
+  lastTypingSent = now;
+  sendJson({ t: 'typing', room: tab.room });
+});
 document.getElementById('msg').addEventListener('keydown', e => { if (e.key === 'Enter') sendMsg(); });
 document.getElementById('pass').addEventListener('keydown', e => { if (e.key === 'Enter') connect('login'); });
 document.getElementById('roomName').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(); });

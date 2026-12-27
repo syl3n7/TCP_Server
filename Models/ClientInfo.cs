@@ -15,7 +15,8 @@ class ClientInfo
     public HashSet<string> Rooms { get; } = new();
     public List<string> RoomNames() { lock (Rooms) { return Rooms.ToList(); } }
     public string Ip { get; set; }
-    public volatile bool MuteBroadcast; 
+    public volatile bool MuteBroadcast;
+    public DateTime LastTypingTime { get; set; } = DateTime.MinValue;
 
     public ClientInfo(TcpClient client, WebSocket ws, string username, ChatRoom room, string ip)
     {

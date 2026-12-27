@@ -55,6 +55,28 @@ class ChatRoom
         }
     }
 
+    public void BroadcastTyping(string sender)
+    {
+        foreach (var client in Clients)
+        {
+            if (client.Username == sender) continue;
+            if (client.MuteBroadcast) continue;
+            try
+            {
+                TCPServer.SendJson(client.Ws, new Evt
+                {
+                    T = "typing",
+                    Room = Name,
+                    From = sender
+                });
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error sending typing to {client.Username}: {ex.Message}");
+            }
+        }
+    }
+
     public bool TryRoomRateLimit(int max)
     {
         lock (sync)
