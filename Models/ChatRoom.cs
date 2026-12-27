@@ -30,6 +30,8 @@ class ChatRoom
     {
         foreach (var client in Clients)
         {
+            //skip muted clients
+            if (client.MuteBroadcast) continue;
             try
             {
                 if (client.Username != sender)

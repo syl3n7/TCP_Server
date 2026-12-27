@@ -46,7 +46,7 @@ static partial class TCPServer
                 clientIp = xff.Split(',')[0].Trim();
             else if (tcpClient.Client.RemoteEndPoint is IPEndPoint ep)
                 clientIp = ep.Address.ToString();
-     
+
             if (req.Method == "GET" && (req.Path == "/" || req.Path == "/index.html"))
             {
                 ServeIndexHtml(sslStream);
@@ -243,13 +243,20 @@ static partial class TCPServer
                             if (!started) { SendResponse(ws, "Synth test already running."); break; }
                             int synthPort = int.TryParse(Environment.GetEnvironmentVariable("TCP_PORT"), out int sp) ? sp : 8443;
                             SendResponse(ws, $"Starting synth test: {cfg.TotalClients} clients, phases=[{string.Join(",", cfg.PhaseRoomCounts)}], {cfg.MessagesPerPhase} msg/phase");
+
+                            clientInfo.MuteBroadcast = true;              // ← keep admin's UI quiet during test
                             WebSocket adminCapture = ws;
                             var cfgCapture = cfg;
+                            var adminCiCapture = clientInfo;
                             new Thread(() =>
                             {
                                 try { RunSynthTest(adminCapture, "127.0.0.1", synthPort, cfgCapture); }
                                 catch (Exception ex) { Console.WriteLine($"[synth] fatal: {ex}"); }
-                                finally { lock (synthTestLock) synthTestRunning = false; }
+                                finally
+                                {
+                                    adminCiCapture.MuteBroadcast = false;    // ← restore
+                                    lock (synthTestLock) synthTestRunning = false;
+                                }
                             })
                             { IsBackground = true, Name = "synth-test" }.Start();
                             break;
@@ -388,8 +395,8 @@ static partial class TCPServer
             buf.Add((byte)b);
             int n = buf.Count;
             if (n >= 4 &&
-                buf[n-4] == '\r' && buf[n-3] == '\n' &&
-                buf[n-2] == '\r' && buf[n-1] == '\n')
+                buf[n - 4] == '\r' && buf[n - 3] == '\n' &&
+                buf[n - 2] == '\r' && buf[n - 1] == '\n')
                 break;
             if (n > 16384) return null;
         }
@@ -410,7 +417,7 @@ static partial class TCPServer
         for (int i = 1; i < lines.Length; i++)
         {
             int colon = lines[i].IndexOf(':');
-            if (colon > 0) headers[lines[i][..colon].Trim()] = lines[i][(colon+1)..].Trim();
+            if (colon > 0) headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
         }
         return new HttpRequest(method, path, headers);
     }
@@ -452,7 +459,10 @@ static partial class TCPServer
     {
         string reason = status switch
         {
-            200 => "OK", 404 => "Not Found", 500 => "Internal Server Error", _ => "OK"
+            200 => "OK",
+            404 => "Not Found",
+            500 => "Internal Server Error",
+            _ => "OK"
         };
         string headers =
             $"HTTP/1.1 {status} {reason}\r\n" +
