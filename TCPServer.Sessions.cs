@@ -32,18 +32,18 @@ static partial class TCPServer
     {
         if (string.IsNullOrEmpty(token)) return null;
         if (!sessions.TryGetValue(token, out var s)) return null;
-        if (s.ExpiresAt < DateTime.UtcNow) { sessions.TryRemove(token, out _); return null; }
+        if (s.ExpiresAt < DateTime.UtcNow) { sessions.TryRemove(token, out _); return null; } 
         return s;
     }
 
     static void DeleteSession(string? token)
     {
-        if (!string.IsNullOrEmpty(token)) sessions.TryRemove(token, out _);
+        if (!string.IsNullOrEmpty(token)) sessions.TryRemove(token, out _);  
     }
 
     static void StartSessionCleanup()
     {
-        sessionCleanupTimer = new Timer(_ =>
+        sessionCleanupTimer = new Timer(state =>
         {
             var now = DateTime.UtcNow;
             foreach (var kv in sessions)
