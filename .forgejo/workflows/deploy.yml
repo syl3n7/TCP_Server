@@ -54,11 +54,11 @@ jobs:
           fi
 
           chmod +x "deploy/$asm"
-          cp www/index.html www/styles.css www/app.js deploy/
-          for f in index.html styles.css app.js; do
-            [ -f "deploy/$f" ] || { echo "Missing $f in deploy dir" >&2; exit 1; }
+          mkdir -p deploy/www
+          cp www/index.html www/styles.css www/app.js deploy/www/
+          for f in www/index.html www/styles.css www/app.js; do
+            [ -s "$f" ] || { echo "Missing or empty: $f" >&2; exit 1; }
           done
-          printf 'SERVER_BIN=%s\n' "$asm" > deploy/runtime.env
 
       - name: Test and deploy on the LXC
         env:
