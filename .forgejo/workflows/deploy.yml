@@ -54,7 +54,7 @@ jobs:
           fi
 
           chmod +x "deploy/$asm"
-          cp bridge.py index.html deploy/
+          cp index.html deploy/
           printf 'SERVER_BIN=%s\n' "$asm" > deploy/runtime.env
 
       - name: Test and deploy on the LXC
@@ -66,8 +66,6 @@ jobs:
           DB_CONFIG_JSON: ${{ secrets.DB_CONFIG_JSON }}
           SERVER_CERT_PFX_B64: ${{ secrets.SERVER_CERT_PFX_B64 }}
           TCP_PORT: ${{ secrets.TCP_PORT }}
-          LISTEN_PORT: ${{ secrets.LISTEN_PORT }}
-          LISTEN_HOST: ${{ secrets.LISTEN_HOST }}
         shell: bash
         run: |
           set -euo pipefail
@@ -101,25 +99,12 @@ jobs:
           fi
 
           TCP_PORT="${TCP_PORT:-8443}"
-          LISTEN_PORT="${LISTEN_PORT:-8765}"
-          LISTEN_HOST="${LISTEN_HOST:-0.0.0.0}"
-
-          for pair in "TCP_PORT:$TCP_PORT" "LISTEN_PORT:$LISTEN_PORT"; do
-            name="${pair%%:*}"
-            value="${pair#*:}"
-            if [[ ! "$value" =~ ^[0-9]+$ ]] || (( value < 1 || value > 65535 )); then
-              printf '%s must be between 1 and 65535.\n' "$name" >&2
-              exit 1
-            fi
-          done
-
-          if [[ ! "$LISTEN_HOST" =~ ^[A-Za-z0-9.:-]+$ ]]; then
-            printf 'LISTEN_HOST contains unsupported characters.\n' >&2
+          if [[ ! "$TCP_PORT" =~ ^[0-9]+$ ]] || (( TCP_PORT < 1 || TCP_PORT > 65535 )); then
+            printf 'TCP_PORT must be between 1 and 65535.\n' >&2
             exit 1
           fi
 
-          printf 'TCP_PORT=%s\nLISTEN_PORT=%s\nLISTEN_HOST=%s\n' \
-            "$TCP_PORT" "$LISTEN_PORT" "$LISTEN_HOST" >> deploy/runtime.env
+          printf 'TCP_PORT=%s\n' "$TCP_PORT" >> deploy/runtime.env
 
           command -v ssh >/dev/null || {
             printf 'OpenSSH client is required on the Forgejo runner.\n' >&2
@@ -202,15 +187,19 @@ jobs:
           . "$STAGE/runtime.env"
           : "${SERVER_BIN:?runtime.env does not define SERVER_BIN}"
           : "${TCP_PORT:=8443}"
-          : "${LISTEN_PORT:=8765}"
-          : "${LISTEN_HOST:=0.0.0.0}"
           [ -x "$STAGE/$SERVER_BIN" ] || { echo "Missing executable $STAGE/$SERVER_BIN" >&2; ls -la "$STAGE" >&2; exit 1; }
-          command -v python3 >/dev/null || { echo "python3 is required on the LXC" >&2; exit 1; }
 
           SERVICE_USER="$(id -un)"
 
+          # One-time cleanup of the retired bridge unit (idempotent).
+          $SUDO systemctl stop tcp-bridge.service 2>/dev/null || true
+          $SUDO systemctl disable tcp-bridge.service 2>/dev/null || true
+          if [ -f /etc/systemd/system/tcp-bridge.service ]; then
+            $SUDO rm -f /etc/systemd/system/tcp-bridge.service
+          fi
+
           # Stop, swap whole directory (removes stale files), keep previous for rollback
-          $SUDO systemctl stop tcp-bridge.service tcp-server.service 2>/dev/null || true
+          $SUDO systemctl stop tcp-server.service 2>/dev/null || true
           rm -rf "$PREV"
           if [ -d "$APP_DIR" ]; then mv "$APP_DIR" "$PREV"; fi
           mv "$STAGE" "$APP_DIR"
@@ -235,46 +224,19 @@ jobs:
           WantedBy=multi-user.target
           EOF
 
-          cat > /tmp/tcp-bridge.service <<EOF
-          [Unit]
-          Description=TCP Chat WebSocket bridge
-          After=network-online.target tcp-server.service
-          Wants=tcp-server.service
-
-          [Service]
-          Type=simple
-          User=$SERVICE_USER
-          Environment=HOME=$HOME
-          Environment=TCP_HOST=127.0.0.1
-          Environment=TCP_PORT=$TCP_PORT
-          Environment=LISTEN_HOST=$LISTEN_HOST
-          Environment=LISTEN_PORT=$LISTEN_PORT
-          Environment=PYTHONUNBUFFERED=1
-          WorkingDirectory=$APP_DIR
-          ExecStart=/usr/bin/python3 $APP_DIR/bridge.py
-          Restart=always
-          RestartSec=3
-
-          [Install]
-          WantedBy=multi-user.target
-          EOF
-
           $SUDO install -m 0644 /tmp/tcp-server.service /etc/systemd/system/tcp-server.service
-          $SUDO install -m 0644 /tmp/tcp-bridge.service /etc/systemd/system/tcp-bridge.service
-          rm -f /tmp/tcp-server.service /tmp/tcp-bridge.service
+          rm -f /tmp/tcp-server.service
 
           $SUDO systemctl daemon-reload
-          $SUDO systemctl enable tcp-server.service tcp-bridge.service >/dev/null
+          $SUDO systemctl enable tcp-server.service >/dev/null
           $SUDO systemctl restart tcp-server.service
-          $SUDO systemctl restart tcp-bridge.service
 
-          # Healthy = both units active AND both ports accepting, held for a few seconds
+          # Healthy = unit active AND port accepting, held for a few seconds
           probe() { timeout 1 bash -c "exec 3<>/dev/tcp/127.0.0.1/$1" 2>/dev/null; }
           ok=0
           for i in $(seq 1 20); do
             if $SUDO systemctl is-active --quiet tcp-server.service &&
-               $SUDO systemctl is-active --quiet tcp-bridge.service &&
-               probe "$TCP_PORT" && probe "$LISTEN_PORT"; then
+               probe "$TCP_PORT"; then
               ok=$((ok+1)); [ "$ok" -ge 3 ] && break
             else
               ok=0
@@ -285,14 +247,13 @@ jobs:
           if [ "$ok" -lt 3 ]; then
             echo "Health check failed, rolling back" >&2
             $SUDO journalctl -u tcp-server.service -n 40 --no-pager >&2 || true
-            $SUDO journalctl -u tcp-bridge.service -n 20 --no-pager >&2 || true
-            $SUDO systemctl stop tcp-bridge.service tcp-server.service || true
+            $SUDO systemctl stop tcp-server.service || true
             if [ -d "$PREV" ]; then
               rm -rf "$APP_DIR"; mv "$PREV" "$APP_DIR"
-              $SUDO systemctl start tcp-server.service tcp-bridge.service || true
+              $SUDO systemctl start tcp-server.service || true
             fi
             exit 1
           fi
 
-          echo "Deployed: server=$APP_DIR/$SERVER_BIN bridge=$LISTEN_HOST:$LISTEN_PORT -> 127.0.0.1:$TCP_PORT"
+          echo "Deployed: server=$APP_DIR/$SERVER_BIN listening on :$TCP_PORT"
           REMOTE
