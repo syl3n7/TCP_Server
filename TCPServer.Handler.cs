@@ -84,8 +84,6 @@ static partial class TCPServer
             }
 
             // ---- WebSocket application layer (same protocol as before) ----
-            SendJson(ws, new Evt { T = "welcome", Body = "Secure Chat", Ts = DateTime.UtcNow.ToString("o") });
-
             var reader = new MessageReader(ws);
 
             // Authentication loop
@@ -187,35 +185,35 @@ static partial class TCPServer
                             SendErr(ws, "Registration failed: username may already exist");
                         }
                     }
-                    else if (message.StartsWith("/resume "))
+                }
+                else if (message.StartsWith("/resume "))
+                {
+                    string token = message.Substring(8).Trim();
+                    var sess = GetSession(token);
+                    if (sess != null)
                     {
-                        string token = message.Substring(8).Trim();
-                        var sess = GetSession(token);
-                        if (sess != null)
-                        {
-                            isAuthenticated = true;
-                            username = sess.Username;
+                        isAuthenticated = true;
+                        username = sess.Username;
 
-                            lock (roomsLock)
-                            {
-                                ChatRoom generalRoom = chatRooms["general"];
-                                clientInfo = new ClientInfo(tcpClient, ws, username, generalRoom, clientIp);
-                                clientInfo.SessionToken = token;
-                                generalRoom.AddClient(clientInfo);
-                            }
-
-                            SendJson(ws, new Evt
-                            {
-                                T = "ok",
-                                Body = "resume",
-                                User = username,
-                                Ts = DateTime.UtcNow.ToString("o")
-                            });
-                        }
-                        else
+                        lock (roomsLock)
                         {
-                            SendJson(ws, new Evt { T = "err", Body = "invalid_token" });
+                            ChatRoom generalRoom = chatRooms["general"];
+                            clientInfo = new ClientInfo(tcpClient, ws, username, generalRoom, clientIp);
+                            clientInfo.SessionToken = token;
+                            generalRoom.AddClient(clientInfo);
                         }
+
+                        SendJson(ws, new Evt
+                        {
+                            T = "ok",
+                            Body = "resume",
+                            User = username,
+                            Ts = DateTime.UtcNow.ToString("o")
+                        });
+                    }
+                    else
+                    {
+                        SendJson(ws, new Evt { T = "err", Body = "invalid_token" });
                     }
                 }
                 else
@@ -278,7 +276,7 @@ static partial class TCPServer
                     switch (command)
                     {
                         case "/synth-test":
-                            if (username != "admin") { SendResponse(ws, "Permission denied: Admin access required"); break; }
+                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
                             var cfg = new SynthConfig();
                             {
                                 var args = parameter.Length > 0
@@ -301,9 +299,9 @@ static partial class TCPServer
                             {
                                 if (!synthTestRunning) { synthTestRunning = true; started = true; }
                             }
-                            if (!started) { SendResponse(ws, "Synth test already running."); break; }
+                            if (!started) { SendSys(ws, "Synth test already running."); break; }
                             int synthPort = int.TryParse(Environment.GetEnvironmentVariable("TCP_PORT"), out int sp) ? sp : 8443;
-                            SendResponse(ws, $"Starting synth test: {cfg.TotalClients} clients, phases=[{string.Join(",", cfg.PhaseRoomCounts)}], {cfg.MessagesPerPhase} msg/phase");
+                            SendSys(ws, $"Starting synth test: {cfg.TotalClients} clients, phases=[{string.Join(",", cfg.PhaseRoomCounts)}], {cfg.MessagesPerPhase} msg/phase");
 
                             clientInfo.MuteBroadcast = true;              // ← keep admin's UI quiet during test
                             WebSocket adminCapture = ws;
@@ -332,69 +330,69 @@ static partial class TCPServer
 
                         case "/create-room":
                             if (!string.IsNullOrWhiteSpace(parameter)) CreateRoom(parameter, clientInfo, ws);
-                            else SendResponse(ws, "Usage: /create-room roomName");
+                            else SendSys(ws, "Usage: /create-room roomName");
                             break;
 
                         case "/join-room":
                             if (!string.IsNullOrWhiteSpace(parameter)) JoinRoom(parameter, clientInfo, ws);
-                            else SendResponse(ws, "Usage: /join-room roomName");
+                            else SendSys(ws, "Usage: /join-room roomName");
                             break;
 
                         case "/join":
                             if (!string.IsNullOrWhiteSpace(parameter)) JoinRoomAdditive(parameter.Trim(), clientInfo, ws);
-                            else SendResponse(ws, "Usage: /join roomName");
+                            else SendSys(ws, "Usage: /join roomName");
                             break;
 
                         case "/leave":
                             if (!string.IsNullOrWhiteSpace(parameter)) LeaveRoom(parameter.Trim(), clientInfo, ws);
-                            else SendResponse(ws, "Usage: /leave roomName");
+                            else SendSys(ws, "Usage: /leave roomName");
                             break;
 
                         case "/list-rooms": ListRooms(ws); break;
 
                         case "/dm":
-                            if (string.IsNullOrWhiteSpace(parameter)) { SendResponse(ws, "Usage: /dm username message"); break; }
+                            if (string.IsNullOrWhiteSpace(parameter)) { SendSys(ws, "Usage: /dm username message"); break; }
                             string[] dmParts = parameter.Split(' ', 2);
                             if (dmParts.Length < 2 || string.IsNullOrWhiteSpace(dmParts[0]) || string.IsNullOrWhiteSpace(dmParts[1]))
-                            { SendResponse(ws, "Usage: /dm username message"); break; }
+                            { SendSys(ws, "Usage: /dm username message"); break; }
                             SendDirectMessage(dmParts[0], dmParts[1], clientInfo, ws);
                             break;
 
                         case "/users": ListUsers(ws, username == "admin"); break;
 
                         case "/kick":
-                            if (username != "admin") { SendResponse(ws, "Permission denied: Admin access required"); break; }
-                            if (string.IsNullOrWhiteSpace(parameter)) { SendResponse(ws, "Usage: /kick username"); break; }
+                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
+                            if (string.IsNullOrWhiteSpace(parameter)) { SendSys(ws, "Usage: /kick username"); break; }
                             KickUser(parameter, ws);
                             break;
 
                         case "/delete-room":
-                            if (username != "admin") { SendResponse(ws, "Permission denied: Admin access required"); break; }
-                            if (string.IsNullOrWhiteSpace(parameter)) { SendResponse(ws, "Usage: /delete-room roomName"); break; }
+                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
+                            if (string.IsNullOrWhiteSpace(parameter)) { SendSys(ws, "Usage: /delete-room roomName"); break; }
                             DeleteRoom(parameter, ws);
                             break;
 
                         case "/broadcast":
-                            if (username != "admin") { SendResponse(ws, "Permission denied: Admin access required"); break; }
-                            if (string.IsNullOrWhiteSpace(parameter)) { SendResponse(ws, "Usage: /broadcast message"); break; }
+                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
+                            if (string.IsNullOrWhiteSpace(parameter)) { SendSys(ws, "Usage: /broadcast message"); break; }
                             BroadcastGlobal(parameter, ws);
                             break;
 
                         case "/server-status":
-                            if (username != "admin") { SendResponse(ws, "Permission denied: Admin access required"); break; }
+                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
                             SendServerStatus(ws);
                             break;
 
                         case "/ban":
-                            if (username != "admin") { SendResponse(ws, "Permission denied: Admin access required"); break; }
+                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
                             string[] banParams = parameter.Split(' ', 2);
-                            if (banParams.Length < 2) { SendResponse(ws, "Usage: /ban username minutes"); break; }
+                            if (banParams.Length < 2) { SendSys(ws, "Usage: /ban username minutes"); break; }
                             if (!int.TryParse(banParams[1], out int minutes) || minutes <= 0)
-                            { SendResponse(ws, "Ban duration must be a positive number of minutes"); break; }
+                            { SendSys(ws, "Ban duration must be a positive number of minutes"); break; }
                             BanUser(banParams[0], minutes, ws);
                             break;
 
-                        default: SendResponse(ws, "Unknown command. Type /help for available commands."); break;
+                        default: SendSys(ws, "Unknown command. Type /help for available commands."); break;
                     }
                 }
                 else

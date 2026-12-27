@@ -175,7 +175,7 @@ static partial class TCPServer
             sb.AppendLine("clients closed.");
         }
 
-        try { SendResponse(adminWs, sb.ToString()); }
+        try { SendSys(adminWs, sb.ToString()); }
         catch { Console.WriteLine("[synth] report delivery failed"); }
     }
     static int RoomStartIndex(int roomIdx, int perRoom, int remainder)
