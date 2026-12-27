@@ -2,21 +2,23 @@ using System;
 using System.IO;
 using System.Text;
 using System.Text.Json;
-using System.Net.Security;
+using System.Net.WebSockets;
 
 static partial class TCPServer
 {
-    internal static void SendResponse(SslStream stream, string message)
+    internal static void SendResponse(WebSocket ws, string message)
     {
-        byte[] responseBytes = Encoding.UTF8.GetBytes(message + "\n");
-        lock (stream)
+        byte[] bytes = Encoding.UTF8.GetBytes(message + "\n");
+        lock (ws)
         {
-            stream.Write(responseBytes, 0, responseBytes.Length);
+            ws.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, endOfMessage: true,
+                        CancellationToken.None)
+            .ConfigureAwait(false).GetAwaiter().GetResult();
         }
     }
-    internal static void SendJson(SslStream stream, object obj)
+    internal static void SendJson(WebSocket ws, object obj)
     {
-        SendResponse(stream, JsonSerializer.Serialize(obj, JsonOpts));
+        SendResponse(ws, JsonSerializer.Serialize(obj, JsonOpts));
     }
     static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -65,27 +67,27 @@ static partial class TCPServer
     }
 
     //send timestamp to client
-    internal static void SendTimestamp(SslStream stream)
+    internal static void SendTimestamp(WebSocket ws)
     {
-        string timestamp = DateTime.UtcNow.ToString("o"); // ISO 8601 format
-        SendResponse(stream, $"{{\"t\":\"timestamp\",\"value\":\"{timestamp}\"}}");
+        string timestamp = DateTime.UtcNow.ToString("o");
+        SendJson(ws, new { t = "timestamp", value = timestamp });
     }
 
     //message to client that server is shutting down
-    internal static void SendShutdownMessage(SslStream stream)
+    internal static void SendShutdownMessage(WebSocket ws)
     {
-        SendResponse(stream, "{\"t\":\"shutdown\",\"message\":\"Server is shutting down. Please reconnect later.\"}");
+        SendJson(ws, new { t = "shutdown", message = "Server is shutting down. Please reconnect later." });
     }
 
     //send message to client that server is restarting
-    internal static void SendRestartMessage(SslStream stream)
+    internal static void SendRestartMessage(WebSocket ws)
     {
-        SendResponse(stream, "{\"t\":\"restart\",\"message\":\"Server is restarting. Please reconnect later .\"}");
+        SendJson(ws, new { t = "restart", message = "Server is restarting. Please reconnect later." });
     }
 
     //send message to client that server is under maintenance
-    internal static void SendMaintenanceMessage(SslStream stream)
+    internal static void SendMaintenanceMessage(WebSocket ws)
     {
-        SendResponse(stream, "{\"t\":\"maintenance\",\"message\":\"Server is under maintenance. Please reconnect later.\"}");
+        SendJson(ws, new { t = "maintenance", message = "Server is under maintenance. Please reconnect later." });
     }
 }

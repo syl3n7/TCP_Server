@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.WebSockets;
 
 class ChatRoom
 {
@@ -33,9 +34,9 @@ class ChatRoom
             {
                 if (client.Username != sender)
                 {
-                    TCPServer.SendResponse(client.Stream, $"[{Name}] {sender}: {message}");
+                    TCPServer.SendResponse(client.Ws, $"[{Name}] {sender}: {message}");
                     bool isSys = sender == "Server";
-                    TCPServer.SendJson(client.Stream, new Evt
+                    TCPServer.SendJson(client.Ws, new Evt
                     {
                         T = isSys ? "sys" : "msg",
                         Room = Name,

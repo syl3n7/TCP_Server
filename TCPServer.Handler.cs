@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.IO;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 
 static partial class TCPServer
@@ -13,17 +16,15 @@ static partial class TCPServer
         var clientState = (SecureClientState)state!;
         TcpClient tcpClient = clientState.Client;
         SslStream? sslStream = null;
+        WebSocket? ws = null;
         string? username = null;
         bool isAuthenticated = false;
         ClientInfo? clientInfo = null;
 
         try
         {
-            // Create the SSL stream
-            tcpClient.SendTimeout = 5000;   // a stalled client must not block broadcasts forever
+            tcpClient.SendTimeout = 5000;
             sslStream = new SslStream(tcpClient.GetStream(), false);
-
-            // Authenticate as server
             sslStream.AuthenticateAsServer(
                 clientState.Certificate,
                 clientCertificateRequired: false,
@@ -31,22 +32,61 @@ static partial class TCPServer
 
             Console.WriteLine($"Secure connection established with {(tcpClient.Client.RemoteEndPoint?.ToString() ?? "unknown")}");
 
-            // Send welcome message with authentication instructions
-            string welcomeMsg = "Welcome to Secure TCP server!\r\nPlease authenticate using:\r\n/login username:password\r\n/register username:password";
-            TCPServer.SendResponse(sslStream, welcomeMsg);
+            // ---- HTTP layer ----
+            var req = ReadHttpRequest(sslStream);
+            if (req == null)
+            {
+                Console.WriteLine("Client sent no valid HTTP request");
+                return;
+            }
 
-            var reader = new MessageReader(sslStream);
+            string clientIp = "unknown";
+            if (req.Headers.TryGetValue("x-real-ip", out var xri) && !string.IsNullOrWhiteSpace(xri))
+                clientIp = xri;
+            else if (req.Headers.TryGetValue("x-forwarded-for", out var xff) && !string.IsNullOrWhiteSpace(xff))
+                clientIp = xff.Split(',')[0].Trim();
+            else if (tcpClient.Client.RemoteEndPoint is IPEndPoint ep)
+                clientIp = ep.Address.ToString();
+
+            if (req.Method == "GET" && (req.Path == "/" || req.Path == "/index.html"))
+            {
+                ServeIndexHtml(sslStream);
+                return;
+            }
+
+            if (req.Method == "GET" && req.Path == "/ws"
+                && req.Headers.TryGetValue("upgrade", out var upgrade)
+                && upgrade.Equals("websocket", StringComparison.OrdinalIgnoreCase)
+                && req.Headers.TryGetValue("sec-websocket-key", out var wsKey))
+            {
+                WriteSwitchingProtocols(sslStream, ComputeAccept(wsKey));
+                ws = WebSocket.CreateFromStream(
+                    sslStream,
+                    isServer: true,
+                    subProtocol: null,
+                    keepAliveInterval: TimeSpan.FromSeconds(30));
+            }
+            else
+            {
+                WriteHttpResponse(sslStream, 404, "text/plain; charset=utf-8",
+                    Encoding.UTF8.GetBytes("Not found\n"));
+                return;
+            }
+
+            // ---- WebSocket application layer (same protocol as before) ----
+            SendResponse(ws, "Welcome to Secure TCP server!\r\nPlease authenticate using:\r\n/login username:password\r\n/register username:password");
+
+            var reader = new MessageReader(ws);
 
             // Authentication loop
             while (!isAuthenticated)
             {
                 string? message = reader.Next();
-                if (message == null) return; // Client disconnected
+                if (message == null) return;
 
                 message = TranslateJson(message, out _);
                 if (message.Length == 0) continue;
 
-                // Rest of authentication code remains the same but using sslStream instead of stream
                 if (message.StartsWith("/login "))
                 {
                     string[] parts = message.Substring(7).Trim().Split(':');
@@ -55,7 +95,6 @@ static partial class TCPServer
                         string user = parts[0];
                         string password = parts[1];
 
-                        // Add this check in authentication
                         lock (bannedUsers)
                         {
                             if (bannedUsers.TryGetValue(user.ToLower(), out DateTime banExpiry))
@@ -63,13 +102,11 @@ static partial class TCPServer
                                 if (DateTime.Now < banExpiry)
                                 {
                                     TimeSpan remaining = banExpiry - DateTime.Now;
-                                    string response = $"Your account is banned. Ban expires in {(int)remaining.TotalMinutes} minutes.";
-                                    TCPServer.SendResponse(sslStream, response);
+                                    SendResponse(ws, $"Your account is banned. Ban expires in {(int)remaining.TotalMinutes} minutes.");
                                     return;
                                 }
                                 else
                                 {
-                                    // Ban expired, remove from list
                                     bannedUsers.Remove(user.ToLower());
                                 }
                             }
@@ -80,21 +117,18 @@ static partial class TCPServer
                             isAuthenticated = true;
                             username = user;
 
-                            // Add to general room
                             lock (roomsLock)
                             {
                                 ChatRoom generalRoom = chatRooms["general"];
-                                clientInfo = new ClientInfo(tcpClient, sslStream, username, generalRoom);
+                                clientInfo = new ClientInfo(tcpClient, ws, username, generalRoom, clientIp);
                                 generalRoom.AddClient(clientInfo);
                             }
 
-                            string response = "Login successful! You have joined the 'general' room. You can now chat.";
-                            TCPServer.SendResponse(sslStream, response);
+                            SendResponse(ws, "Login successful! You have joined the 'general' room. You can now chat.");
                         }
                         else
                         {
-                            string response = "Authentication failed. Try again.";
-                            TCPServer.SendResponse(sslStream, response);
+                            SendResponse(ws, "Authentication failed. Try again.");
                         }
                     }
                 }
@@ -111,54 +145,44 @@ static partial class TCPServer
                             isAuthenticated = true;
                             username = user;
 
-                            // Add to general room
                             lock (roomsLock)
                             {
                                 ChatRoom generalRoom = chatRooms["general"];
-                                clientInfo = new ClientInfo(tcpClient, sslStream, username, generalRoom);
+                                clientInfo = new ClientInfo(tcpClient, ws, username, generalRoom, clientIp);
                                 generalRoom.AddClient(clientInfo);
                             }
 
-                            string response = "Registration successful! You have joined the 'general' room. You can now chat.";
-                            TCPServer.SendResponse(sslStream, response);
+                            SendResponse(ws, "Registration successful! You have joined the 'general' room. You can now chat.");
                         }
                         else
                         {
-                            string response = "Registration failed. Username may already exist.";
-                            TCPServer.SendResponse(sslStream, response);
+                            SendResponse(ws, "Registration failed. Username may already exist.");
                         }
                     }
                 }
                 else
                 {
-                    string response = "Invalid command. Use '/login username:password' or '/register username:password'";
-                    TCPServer.SendResponse(sslStream, response);
+                    SendResponse(ws, "Invalid command. Use '/login username:password' or '/register username:password'");
                 }
             }
 
-            if (clientInfo == null) return; // not reachable: auth loop only exits once authenticated
+            if (clientInfo == null) return;
 
-            // Add to client list only after authentication
-            lock (clientLock)
-            {
-                clients.Add(tcpClient);
-            }
+            lock (clientLock) { clients.Add(tcpClient); }
             Console.WriteLine($"Client {username} authenticated and joined general room. Total clients: {clients.Count}");
 
-            // Announce new user to the room
             clientInfo.CurrentRoom.BroadcastMessage("Server", $"{username} has joined the room.");
-            SendJson(sslStream, new Evt { T = "joined", Room = clientInfo.CurrentRoom.Name });
+            SendJson(ws, new Evt { T = "joined", Room = clientInfo.CurrentRoom.Name });
 
-            // Regular communication after authentication
+            // Main message loop
             while (true)
             {
                 string? message = reader.Next();
-                if (message == null) break; // Client disconnected
+                if (message == null) break;
 
                 message = TranslateJson(message, out string? targetRoomName);
                 if (message.Length == 0) continue;
 
-                // Which room is this for? JSON chat names one; everything else uses the active room.
                 ChatRoom activeRoom = clientInfo.CurrentRoom;
                 if (targetRoomName != null)
                 {
@@ -166,7 +190,7 @@ static partial class TCPServer
                     lock (roomsLock) { chatRooms.TryGetValue(targetRoomName.ToLower(), out named); }
                     if (named == null || !clientInfo.RoomNames().Contains(named.Name.ToLower()))
                     {
-                        SendJson(sslStream, new Evt { T = "err", Room = targetRoomName, Body = "You are not in that room." });
+                        SendJson(ws, new Evt { T = "err", Room = targetRoomName, Body = "You are not in that room." });
                         continue;
                     }
                     activeRoom = named;
@@ -174,12 +198,10 @@ static partial class TCPServer
 
                 Console.WriteLine($"Received from {username} in room '{activeRoom.Name}': {message}");
 
-                if (!PassesRateLimit(clientInfo, activeRoom, sslStream)) continue;
+                if (!PassesRateLimit(clientInfo, activeRoom, ws)) continue;
 
-                // Log the message
                 LogMessage(clientInfo.Username, activeRoom.Name, message);
 
-                // Check if message is a command
                 if (message.StartsWith("/"))
                 {
                     string[] commandParts = message.Trim().Split(' ', 2);
@@ -189,21 +211,14 @@ static partial class TCPServer
                     switch (command)
                     {
                         case "/synth-test":
-                            if (username != "admin")
-                            {
-                                SendResponse(sslStream, "Permission denied: Admin access required");
-                                break;
-                            }
-
+                            if (username != "admin") { SendResponse(ws, "Permission denied: Admin access required"); break; }
                             var cfg = new SynthConfig();
                             {
                                 var args = parameter.Length > 0
                                     ? parameter.Split(' ', StringSplitOptions.RemoveEmptyEntries)
                                     : Array.Empty<string>();
-
                                 if (args.Length >= 1 && int.TryParse(args[0], out int n) && n > 0 && n <= 500)
                                     cfg.TotalClients = n;
-
                                 if (args.Length >= 2)
                                 {
                                     var counts = new List<int>();
@@ -211,23 +226,18 @@ static partial class TCPServer
                                         if (int.TryParse(p, out int rc) && rc > 0) counts.Add(rc);
                                     if (counts.Count > 0) cfg.PhaseRoomCounts = counts.ToArray();
                                 }
-
                                 if (args.Length >= 3 && int.TryParse(args[2], out int mp) && mp > 0 && mp <= 100)
                                     cfg.MessagesPerPhase = mp;
                             }
-
                             bool started = false;
                             lock (synthTestLock)
                             {
                                 if (!synthTestRunning) { synthTestRunning = true; started = true; }
                             }
-                            if (!started) { SendResponse(sslStream, "Synth test already running."); break; }
-
+                            if (!started) { SendResponse(ws, "Synth test already running."); break; }
                             int synthPort = int.TryParse(Environment.GetEnvironmentVariable("TCP_PORT"), out int sp) ? sp : 8443;
-                            SendResponse(sslStream,
-                                $"Starting synth test: {cfg.TotalClients} clients, phases=[{string.Join(",", cfg.PhaseRoomCounts)}], {cfg.MessagesPerPhase} msg/phase");
-
-                            SslStream adminCapture = sslStream;
+                            SendResponse(ws, $"Starting synth test: {cfg.TotalClients} clients, phases=[{string.Join(",", cfg.PhaseRoomCounts)}], {cfg.MessagesPerPhase} msg/phase");
+                            WebSocket adminCapture = ws;
                             var cfgCapture = cfg;
                             new Thread(() =>
                             {
@@ -237,166 +247,86 @@ static partial class TCPServer
                             })
                             { IsBackground = true, Name = "synth-test" }.Start();
                             break;
-                        case "/help":
-                            SendHelpMessage(sslStream, username == "admin");
-                            break;
+
+                        case "/help": SendHelpMessage(ws, username == "admin"); break;
 
                         case "/quit":
                         case "/logout":
-                            string logoutResponse = "Logging out. Goodbye!";
-                            TCPServer.SendResponse(sslStream, logoutResponse);
-                            return; // This will exit the method and trigger the finally block
+                            SendResponse(ws, "Logging out. Goodbye!");
+                            return;
 
                         case "/create-room":
-                            if (!string.IsNullOrWhiteSpace(parameter))
-                                CreateRoom(parameter, clientInfo, sslStream);
-                            else
-                                SendResponse(sslStream, "Usage: /create-room roomName");
+                            if (!string.IsNullOrWhiteSpace(parameter)) CreateRoom(parameter, clientInfo, ws);
+                            else SendResponse(ws, "Usage: /create-room roomName");
                             break;
 
                         case "/join-room":
-                            if (!string.IsNullOrWhiteSpace(parameter))
-                                JoinRoom(parameter, clientInfo, sslStream);
-                            else
-                                SendResponse(sslStream, "Usage: /join-room roomName");
+                            if (!string.IsNullOrWhiteSpace(parameter)) JoinRoom(parameter, clientInfo, ws);
+                            else SendResponse(ws, "Usage: /join-room roomName");
                             break;
 
                         case "/join":
-                            if (!string.IsNullOrWhiteSpace(parameter))
-                                JoinRoomAdditive(parameter.Trim(), clientInfo, sslStream);
-                            else
-                                SendResponse(sslStream, "Usage: /join roomName");
+                            if (!string.IsNullOrWhiteSpace(parameter)) JoinRoomAdditive(parameter.Trim(), clientInfo, ws);
+                            else SendResponse(ws, "Usage: /join roomName");
                             break;
 
                         case "/leave":
-                            if (!string.IsNullOrWhiteSpace(parameter))
-                                LeaveRoom(parameter.Trim(), clientInfo, sslStream);
-                            else
-                                SendResponse(sslStream, "Usage: /leave roomName");
+                            if (!string.IsNullOrWhiteSpace(parameter)) LeaveRoom(parameter.Trim(), clientInfo, ws);
+                            else SendResponse(ws, "Usage: /leave roomName");
                             break;
 
-                        case "/list-rooms":
-                            ListRooms(sslStream);
-                            break;
+                        case "/list-rooms": ListRooms(ws); break;
 
                         case "/dm":
-                            if (string.IsNullOrWhiteSpace(parameter))
-                            {
-                                SendResponse(sslStream, "Usage: /dm username message");
-                                break;
-                            }
-
+                            if (string.IsNullOrWhiteSpace(parameter)) { SendResponse(ws, "Usage: /dm username message"); break; }
                             string[] dmParts = parameter.Split(' ', 2);
                             if (dmParts.Length < 2 || string.IsNullOrWhiteSpace(dmParts[0]) || string.IsNullOrWhiteSpace(dmParts[1]))
-                            {
-                                SendResponse(sslStream, "Usage: /dm username message");
-                                break;
-                            }
-
-                            SendDirectMessage(dmParts[0], dmParts[1], clientInfo, sslStream);
+                            { SendResponse(ws, "Usage: /dm username message"); break; }
+                            SendDirectMessage(dmParts[0], dmParts[1], clientInfo, ws);
                             break;
 
-                        case "/users":
-                            ListUsers(sslStream, username == "admin");
-                            break;
+                        case "/users": ListUsers(ws, username == "admin"); break;
 
-                        // Admin-only commands
                         case "/kick":
-                            if (username != "admin")
-                            {
-                                SendResponse(sslStream, "Permission denied: Admin access required");
-                                break;
-                            }
-
-                            if (string.IsNullOrWhiteSpace(parameter))
-                            {
-                                SendResponse(sslStream, "Usage: /kick username");
-                                break;
-                            }
-
-                            KickUser(parameter, sslStream);
+                            if (username != "admin") { SendResponse(ws, "Permission denied: Admin access required"); break; }
+                            if (string.IsNullOrWhiteSpace(parameter)) { SendResponse(ws, "Usage: /kick username"); break; }
+                            KickUser(parameter, ws);
                             break;
 
                         case "/delete-room":
-                            if (username != "admin")
-                            {
-                                SendResponse(sslStream, "Permission denied: Admin access required");
-                                break;
-                            }
-
-                            if (string.IsNullOrWhiteSpace(parameter))
-                            {
-                                SendResponse(sslStream, "Usage: /delete-room roomName");
-                                break;
-                            }
-
-                            DeleteRoom(parameter, sslStream);
+                            if (username != "admin") { SendResponse(ws, "Permission denied: Admin access required"); break; }
+                            if (string.IsNullOrWhiteSpace(parameter)) { SendResponse(ws, "Usage: /delete-room roomName"); break; }
+                            DeleteRoom(parameter, ws);
                             break;
 
                         case "/broadcast":
-                            if (username != "admin")
-                            {
-                                SendResponse(sslStream, "Permission denied: Admin access required");
-                                break;
-                            }
-
-                            if (string.IsNullOrWhiteSpace(parameter))
-                            {
-                                SendResponse(sslStream, "Usage: /broadcast message");
-                                break;
-                            }
-
-                            BroadcastGlobal(parameter, sslStream);
+                            if (username != "admin") { SendResponse(ws, "Permission denied: Admin access required"); break; }
+                            if (string.IsNullOrWhiteSpace(parameter)) { SendResponse(ws, "Usage: /broadcast message"); break; }
+                            BroadcastGlobal(parameter, ws);
                             break;
 
                         case "/server-status":
-                            if (username != "admin")
-                            {
-                                SendResponse(sslStream, "Permission denied: Admin access required");
-                                break;
-                            }
-
-                            SendServerStatus(sslStream);
+                            if (username != "admin") { SendResponse(ws, "Permission denied: Admin access required"); break; }
+                            SendServerStatus(ws);
                             break;
 
                         case "/ban":
-                            if (username != "admin")
-                            {
-                                SendResponse(sslStream, "Permission denied: Admin access required");
-                                break;
-                            }
-
+                            if (username != "admin") { SendResponse(ws, "Permission denied: Admin access required"); break; }
                             string[] banParams = parameter.Split(' ', 2);
-                            if (banParams.Length < 2)
-                            {
-                                SendResponse(sslStream, "Usage: /ban username minutes");
-                                break;
-                            }
-
-                            string banUser = banParams[0];
+                            if (banParams.Length < 2) { SendResponse(ws, "Usage: /ban username minutes"); break; }
                             if (!int.TryParse(banParams[1], out int minutes) || minutes <= 0)
-                            {
-                                SendResponse(sslStream, "Ban duration must be a positive number of minutes");
-                                break;
-                            }
-
-                            BanUser(banUser, minutes, sslStream);
+                            { SendResponse(ws, "Ban duration must be a positive number of minutes"); break; }
+                            BanUser(banParams[0], minutes, ws);
                             break;
 
-                        default:
-                            SendResponse(sslStream, "Unknown command. Type /help for available commands.");
-                            break;
+                        default: SendResponse(ws, "Unknown command. Type /help for available commands."); break;
                     }
                 }
                 else
                 {
-                    // Broadcast the message to everyone in the room
                     activeRoom.BroadcastMessage(clientInfo.Username, message);
-
-                    // Echo back to sender with room prefix
-                    string echoResponse = $"[{activeRoom.Name}] You: {message}";
-                    TCPServer.SendResponse(sslStream, echoResponse);
-                    TCPServer.SendJson(sslStream, new Evt
+                    SendResponse(ws, $"[{activeRoom.Name}] You: {message}");
+                    SendJson(ws, new Evt
                     {
                         T = "msg",
                         Room = activeRoom.Name,
@@ -412,7 +342,6 @@ static partial class TCPServer
         }
         finally
         {
-            // Remove from room
             if (clientInfo != null)
             {
                 lock (roomsLock)
@@ -428,14 +357,103 @@ static partial class TCPServer
                 }
             }
 
-            // Remove from client list
-            lock (clientLock)
-            {
-                clients.Remove(tcpClient);
-            }
+            lock (clientLock) { clients.Remove(tcpClient); }
             Console.WriteLine($"Client {username ?? "unknown"} disconnected. Total clients: {clients.Count}");
-            sslStream?.Dispose();
-            tcpClient.Close();
+            try { ws?.Dispose(); } catch { }
+            try { sslStream?.Dispose(); } catch { }
+            try { tcpClient.Close(); } catch { }
         }
+    }
+
+    // ---- HTTP helpers ----
+
+    record HttpRequest(string Method, string Path, Dictionary<string, string> Headers);
+
+    static HttpRequest? ReadHttpRequest(Stream stream)
+    {
+        var buf = new List<byte>(512);
+        int b;
+        while ((b = stream.ReadByte()) >= 0)
+        {
+            buf.Add((byte)b);
+            int n = buf.Count;
+            if (n >= 4 &&
+                buf[n-4] == '\r' && buf[n-3] == '\n' &&
+                buf[n-2] == '\r' && buf[n-1] == '\n')
+                break;
+            if (n > 16384) return null;
+        }
+        if (buf.Count < 4) return null;
+
+        string text = Encoding.ASCII.GetString(buf.ToArray());
+        string[] lines = text.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length == 0) return null;
+        string[] reqParts = lines[0].Split(' ');
+        if (reqParts.Length < 2) return null;
+
+        string method = reqParts[0];
+        string rawPath = reqParts[1];
+        int q = rawPath.IndexOf('?');
+        string path = q >= 0 ? rawPath[..q] : rawPath;
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 1; i < lines.Length; i++)
+        {
+            int colon = lines[i].IndexOf(':');
+            if (colon > 0) headers[lines[i][..colon].Trim()] = lines[i][(colon+1)..].Trim();
+        }
+        return new HttpRequest(method, path, headers);
+    }
+
+    static string ComputeAccept(string key)
+    {
+        const string guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+        using var sha1 = SHA1.Create();
+        byte[] hash = sha1.ComputeHash(Encoding.ASCII.GetBytes(key + guid));
+        return Convert.ToBase64String(hash);
+    }
+
+    static void WriteSwitchingProtocols(Stream stream, string accept)
+    {
+        string resp =
+            "HTTP/1.1 101 Switching Protocols\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            $"Sec-WebSocket-Accept: {accept}\r\n" +
+            "\r\n";
+        byte[] bytes = Encoding.ASCII.GetBytes(resp);
+        stream.Write(bytes, 0, bytes.Length);
+        stream.Flush();
+    }
+
+    static void ServeIndexHtml(Stream stream)
+    {
+        if (!File.Exists("index.html"))
+        {
+            WriteHttpResponse(stream, 404, "text/plain; charset=utf-8",
+                Encoding.UTF8.GetBytes("index.html not found on server\n"));
+            return;
+        }
+        byte[] body = File.ReadAllBytes("index.html");
+        WriteHttpResponse(stream, 200, "text/html; charset=utf-8", body);
+    }
+
+    static void WriteHttpResponse(Stream stream, int status, string contentType, byte[] body)
+    {
+        string reason = status switch
+        {
+            200 => "OK", 404 => "Not Found", 500 => "Internal Server Error", _ => "OK"
+        };
+        string headers =
+            $"HTTP/1.1 {status} {reason}\r\n" +
+            $"Content-Type: {contentType}\r\n" +
+            $"Content-Length: {body.Length}\r\n" +
+            "Cache-Control: no-cache\r\n" +
+            "Connection: close\r\n" +
+            "\r\n";
+        byte[] hb = Encoding.ASCII.GetBytes(headers);
+        stream.Write(hb, 0, hb.Length);
+        stream.Write(body, 0, body.Length);
+        stream.Flush();
     }
 }

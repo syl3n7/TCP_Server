@@ -5,10 +5,11 @@ using System.Net.Security;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Net.WebSockets;
 
 static partial class TCPServer
 {
-    static void RunSynthTest(SslStream adminStream, string host, int port, SynthConfig cfg)
+    static void RunSynthTest(WebSocket adminWs, string host, int port, SynthConfig cfg)
     {
         int runId = Interlocked.Increment(ref synthRunCounter);
         string runTag = $"{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}_{runId}";
@@ -174,7 +175,7 @@ static partial class TCPServer
             sb.AppendLine("clients closed.");
         }
 
-        try { SendResponse(adminStream, sb.ToString()); }
+        try { SendResponse(adminWs, sb.ToString()); }
         catch { Console.WriteLine("[synth] report delivery failed"); }
     }
     static int RoomStartIndex(int roomIdx, int perRoom, int remainder)

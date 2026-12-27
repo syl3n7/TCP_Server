@@ -4,10 +4,11 @@ using System.Diagnostics;
 using System.Linq;
 using System.Net.Security;
 using System.Text;
+using System.Net.WebSockets;
 
 static partial class TCPServer
 {
-    static void SendHelpMessage(SslStream stream, bool isAdmin)
+    static void SendHelpMessage(WebSocket ws, bool isAdmin)
     {
         StringBuilder help = new StringBuilder();
         help.AppendLine("Available commands:");
@@ -33,9 +34,9 @@ static partial class TCPServer
             help.AppendLine("  e.g. /synth-test 128 1,2,4,8 5 - 128 clients, 4 phases, 5 msgs each");
         }
 
-        SendResponse(stream, help.ToString());
+        SendResponse(ws, help.ToString());
     }
-    static void KickUser(string username, SslStream stream)
+    static void KickUser(string username, WebSocket ws)
     {
         ClientInfo? targetClient = null;
 
@@ -52,37 +53,37 @@ static partial class TCPServer
 
         if (targetClient == null)
         {
-            SendResponse(stream, $"User '{username}' not found.");
+            SendResponse(ws, $"User '{username}' not found.");
             return;
         }
 
         if (username.Equals("admin", StringComparison.OrdinalIgnoreCase))
         {
-            SendResponse(stream, "Cannot kick the admin user.");
+            SendResponse(ws, "Cannot kick the admin user.");
             return;
         }
 
         try
         {
             // Notify the user they are being kicked
-            SendResponse(targetClient.Stream, "You have been kicked from the server by an administrator.");
+            SendResponse(targetClient.Ws, "You have been kicked from the server by an administrator.");
 
             // Force disconnect by closing the client
             targetClient.Client.Close();
 
-            SendResponse(stream, $"User '{username}' has been kicked.");
+            SendResponse(ws, $"User '{username}' has been kicked.");
             Console.WriteLine($"User '{username}' has been kicked by admin.");
         }
         catch (Exception ex)
         {
-            SendResponse(stream, $"Error kicking user: {ex.Message}");
+            SendResponse(ws, $"Error kicking user: {ex.Message}");
         }
     }
-    static void DeleteRoom(string roomName, SslStream stream)
+    static void DeleteRoom(string roomName, WebSocket ws)
     {
         if (roomName.Equals("general", StringComparison.OrdinalIgnoreCase))
         {
-            SendResponse(stream, "Cannot delete the 'general' room.");
+            SendResponse(ws, "Cannot delete the 'general' room.");
             return;
         }
 
@@ -90,7 +91,7 @@ static partial class TCPServer
         {
             if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom? room))
             {
-                SendResponse(stream, $"Room '{roomName}' does not exist.");
+                SendResponse(ws, $"Room '{roomName}' does not exist.");
                 return;
             }
 
@@ -99,23 +100,23 @@ static partial class TCPServer
             foreach (var client in room.Clients.ToList())
             {
                 // Notify user
-                SendResponse(client.Stream, $"Room '{roomName}' has been deleted by an administrator. You've been moved to 'general'.");
+                SendResponse(client.Ws, $"Room '{roomName}' has been deleted by an administrator. You've been moved to 'general'.");
 
                 // Move client
                 room.RemoveClient(client);
                 generalRoom.AddClient(client);
                 if (client.CurrentRoom == room) client.CurrentRoom = generalRoom;
-                SendJson(client.Stream, new Evt { T = "left", Room = room.Name });
-                SendJson(client.Stream, new Evt { T = "joined", Room = generalRoom.Name });
+                SendJson(client.Ws, new Evt { T = "left", Room = room.Name });
+                SendJson(client.Ws, new Evt { T = "joined", Room = generalRoom.Name });
             }
 
             // Remove room
             chatRooms.Remove(roomName.ToLower());
-            SendResponse(stream, $"Room '{roomName}' deleted successfully and all users moved to 'general'.");
+            SendResponse(ws, $"Room '{roomName}' deleted successfully and all users moved to 'general'.");
             Console.WriteLine($"Room '{roomName}' deleted by admin");
         }
     }
-    static void BroadcastGlobal(string message, SslStream stream)
+    static void BroadcastGlobal(string message, WebSocket ws)
     {
         lock (roomsLock)
         {
@@ -125,7 +126,7 @@ static partial class TCPServer
                 {
                     try
                     {
-                        TCPServer.SendResponse(client.Stream, $"[ADMIN BROADCAST]: {message}");
+                        TCPServer.SendResponse(client.Ws, $"[ADMIN BROADCAST]: {message}");
                     }
                     catch (Exception ex)
                     {
@@ -135,10 +136,10 @@ static partial class TCPServer
             }
         }
 
-        SendResponse(stream, $"Broadcast sent: {message}");
+        SendResponse(ws, $"Broadcast sent: {message}");
         Console.WriteLine($"Admin broadcast: {message}");
     }
-    static void SendServerStatus(SslStream stream)
+    static void SendServerStatus(WebSocket ws)
     {
         int totalUsers = 0;
         StringBuilder status = new StringBuilder();
@@ -165,13 +166,13 @@ static partial class TCPServer
         status.AppendLine("\nServer uptime: " + (DateTime.Now - Process.GetCurrentProcess().StartTime).ToString(@"dd\.hh\:mm\:ss"));
         status.AppendLine("Memory usage: " + (Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024)) + " MB");
 
-        SendResponse(stream, status.ToString());
+        SendResponse(ws, status.ToString());
     }
-    static void BanUser(string username, int minutes, SslStream stream)
+    static void BanUser(string username, int minutes, WebSocket ws)
     {
         if (username.Equals("admin", StringComparison.OrdinalIgnoreCase))
         {
-            SendResponse(stream, "Cannot ban the admin user.");
+            SendResponse(ws, "Cannot ban the admin user.");
             return;
         }
 
@@ -182,9 +183,9 @@ static partial class TCPServer
         }
 
         // Kick the user if they're online
-        KickUser(username, stream);
+        KickUser(username, ws);
 
-        SendResponse(stream, $"User '{username}' has been banned for {minutes} minutes.");
+        SendResponse(ws, $"User '{username}' has been banned for {minutes} minutes.");
         Console.WriteLine($"User '{username}' has been banned for {minutes} minutes by admin.");
     }
 }

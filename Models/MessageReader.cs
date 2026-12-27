@@ -1,48 +1,35 @@
-using System.Collections.Generic;
-using System.Net.Security;
+using System;
+using System.IO;
+using System.Net.WebSockets;
 using System.Text;
+using System.Threading;
 
 class MessageReader
 {
-    private const int MaxPending = 8192;
-    private readonly SslStream stream;
-    private readonly byte[] buf = new byte[4096];
-    private readonly Decoder decoder = Encoding.UTF8.GetDecoder();
-    private readonly Queue<string> ready = new Queue<string>();
-    private string pending = "";
+    private readonly WebSocket ws;
+    private readonly byte[] buf = new byte[8192];
 
-    public MessageReader(SslStream stream) { this.stream = stream; }
+    public MessageReader(WebSocket ws) { this.ws = ws; }
 
     public string? Next()
     {
-        while (ready.Count == 0)
+        using var ms = new MemoryStream();
+        while (true)
         {
-            int n = stream.Read(buf, 0, buf.Length);
-            if (n == 0) return null;
-
-            char[] chars = new char[Encoding.UTF8.GetMaxCharCount(n)];
-            int c = decoder.GetChars(buf, 0, n, chars, 0);
-            string text = pending + new string(chars, 0, c);
-
-            if (text.Contains('\n'))
+            WebSocketReceiveResult result;
+            try
             {
-                string[] parts = text.Split('\n');
-                for (int i = 0; i < parts.Length - 1; i++) Enqueue(parts[i]);
-                pending = parts[^1];
+                result = ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None)
+                    .ConfigureAwait(false).GetAwaiter().GetResult();
             }
-            else if (pending.Length == 0 || text.Length > MaxPending)
+            catch
             {
-                Enqueue(text);
-                pending = "";
+                return null;
             }
-            else { pending = text; }
+            if (result.MessageType == WebSocketMessageType.Close) return null;
+            if (result.Count > 0) ms.Write(buf, 0, result.Count);
+            if (result.EndOfMessage) break;
         }
-        return ready.Dequeue();
-    }
-
-    private void Enqueue(string line)
-    {
-        line = line.Replace("\r", "");
-        if (line.Length > 0) ready.Enqueue(line);
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 }

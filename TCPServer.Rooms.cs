@@ -3,14 +3,15 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net.Security;
 using System.Text;
+using System.Net.WebSockets;
 
 static partial class TCPServer
 {
-    static void CreateRoom(string roomName, ClientInfo clientInfo, SslStream stream)
+    static void CreateRoom(string roomName, ClientInfo clientInfo, WebSocket ws)
     {
         if (string.IsNullOrWhiteSpace(roomName) || roomName.Contains(" "))
         {
-            SendResponse(stream, "Room name cannot be empty or contain spaces.");
+            SendResponse(ws, "Room name cannot be empty or contain spaces.");
             return;
         }
 
@@ -18,22 +19,22 @@ static partial class TCPServer
         {
             if (chatRooms.ContainsKey(roomName.ToLower()))
             {
-                SendResponse(stream, $"Room '{roomName}' already exists.");
+                SendResponse(ws, $"Room '{roomName}' already exists.");
                 return;
             }
 
             chatRooms[roomName.ToLower()] = new ChatRoom(roomName);
-            SendResponse(stream, $"Room '{roomName}' created successfully.");
+            SendResponse(ws, $"Room '{roomName}' created successfully.");
             Console.WriteLine($"Room '{roomName}' created by {clientInfo.Username}");
         }
     }
-    static void JoinRoom(string roomName, ClientInfo clientInfo, SslStream stream)
+    static void JoinRoom(string roomName, ClientInfo clientInfo, WebSocket ws)
     {
         lock (roomsLock)
         {
             if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom? targetRoom))
             {
-                SendResponse(stream, $"Room '{roomName}' does not exist.");
+                SendResponse(ws, $"Room '{roomName}' does not exist.");
                 return;
             }
 
@@ -42,25 +43,25 @@ static partial class TCPServer
                 // Announce departure from current room
                 clientInfo.CurrentRoom.BroadcastMessage("Server", $"{clientInfo.Username} has left the room.");
                 clientInfo.CurrentRoom.RemoveClient(clientInfo);
-                SendJson(stream, new Evt { T = "left", Room = clientInfo.CurrentRoom.Name });
+                SendJson(ws, new Evt { T = "left", Room = clientInfo.CurrentRoom.Name });
             }
 
             // Add to new room
             targetRoom.AddClient(clientInfo);
             clientInfo.CurrentRoom = targetRoom;
 
-            SendResponse(stream, $"You have joined the room '{roomName}'.");
-            SendJson(stream, new Evt { T = "joined", Room = targetRoom.Name });
+            SendResponse(ws, $"You have joined the room '{roomName}'.");
+            SendJson(ws, new Evt { T = "joined", Room = targetRoom.Name });
             targetRoom.BroadcastMessage("Server", $"{clientInfo.Username} has joined the room.");
         }
     }
-    static void JoinRoomAdditive(string roomName, ClientInfo ci, SslStream stream)
+    static void JoinRoomAdditive(string roomName, ClientInfo ci, WebSocket ws)
     {
         lock (roomsLock)
         {
             if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom? room))
             {
-                SendResponse(stream, $"Room '{roomName}' does not exist.");
+                SendResponse(ws, $"Room '{roomName}' does not exist.");
                 return;
             }
 
@@ -68,28 +69,28 @@ static partial class TCPServer
             room.AddClient(ci);
             ci.CurrentRoom = room;
 
-            SendJson(stream, new Evt { T = "joined", Room = room.Name });
+            SendJson(ws, new Evt { T = "joined", Room = room.Name });
             if (!already)
             {
-                SendResponse(stream, $"You have joined the room '{room.Name}'.");
+                SendResponse(ws, $"You have joined the room '{room.Name}'.");
                 room.BroadcastMessage("Server", $"{ci.Username} has joined the room.");
             }
         }
     }
-    static void LeaveRoom(string roomName, ClientInfo ci, SslStream stream)
+    static void LeaveRoom(string roomName, ClientInfo ci, WebSocket ws)
     {
         lock (roomsLock)
         {
             if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom? room) ||
                 !ci.RoomNames().Contains(room.Name.ToLower()))
             {
-                SendResponse(stream, $"You are not in room '{roomName}'.");
+                SendResponse(ws, $"You are not in room '{roomName}'.");
                 return;
             }
 
             if (ci.RoomNames().Count <= 1)
             {
-                SendResponse(stream, "You can't leave your only room.");
+                SendResponse(ws, "You can't leave your only room.");
                 return;
             }
 
@@ -99,11 +100,11 @@ static partial class TCPServer
             if (ci.CurrentRoom == room)   // active room gone -> fall back to one you are still in
                 ci.CurrentRoom = chatRooms[ci.RoomNames().First()];
 
-            SendJson(stream, new Evt { T = "left", Room = room.Name });
-            SendResponse(stream, $"You have left the room '{room.Name}'.");
+            SendJson(ws, new Evt { T = "left", Room = room.Name });
+            SendResponse(ws, $"You have left the room '{room.Name}'.");
         }
     }
-    static void ListRooms(SslStream stream)
+    static void ListRooms(WebSocket ws)
     {
         StringBuilder roomList = new StringBuilder();
         roomList.AppendLine("Available rooms:");
@@ -116,9 +117,9 @@ static partial class TCPServer
             }
         }
 
-        SendResponse(stream, roomList.ToString());
+        SendResponse(ws, roomList.ToString());
     }
-    static void ListUsers(SslStream stream, bool isAdmin)
+    static void ListUsers(WebSocket ws, bool isAdmin)
     {
         StringBuilder userList = new StringBuilder();
 
@@ -133,7 +134,7 @@ static partial class TCPServer
                     userList.AppendLine($"\nRoom: {room.Name}");
                     foreach (var client in room.Clients)
                     {
-                        userList.AppendLine($"- {client.Username} ({(client.Client.Client.RemoteEndPoint?.ToString() ?? "unknown")})");
+                        userList.AppendLine($"- {client.Username} ({client.Ip})");
                     }
                 }
             }
@@ -147,7 +148,7 @@ static partial class TCPServer
             {
                 foreach (var room in chatRooms.Values)
                 {
-                    clientInfo = room.Clients.FirstOrDefault(c => c.Stream == stream);
+                    clientInfo = room.Clients.FirstOrDefault(c => c.Ws == ws);
                     if (clientInfo != null) break;
                 }
             }
@@ -166,9 +167,9 @@ static partial class TCPServer
             }
         }
 
-        SendResponse(stream, userList.ToString());
+        SendResponse(ws, userList.ToString());
     }
-    static void SendDirectMessage(string targetUsername, string message, ClientInfo sender, SslStream stream)
+    static void SendDirectMessage(string targetUsername, string message, ClientInfo sender, WebSocket ws)
     {
         ClientInfo? recipient = null;
 
@@ -184,22 +185,22 @@ static partial class TCPServer
 
         if (recipient == null)
         {
-            SendResponse(stream, $"User '{targetUsername}' not found or not connected.");
+            SendResponse(ws, $"User '{targetUsername}' not found or not connected.");
             return;
         }
 
         // Send message to recipient
         try
         {
-            TCPServer.SendResponse(recipient.Stream, $"[DM from {sender.Username}]: {message}");
+            TCPServer.SendResponse(recipient.Ws, $"[DM from {sender.Username}]: {message}");
 
             // Confirmation to sender
-            SendResponse(stream, $"[DM to {targetUsername}]: {message}");
+            SendResponse(ws, $"[DM to {targetUsername}]: {message}");
             Console.WriteLine($"DM from {sender.Username} to {targetUsername}");
         }
         catch (Exception ex)
         {
-            SendResponse(stream, $"Failed to send message to {targetUsername}: {ex.Message}");
+            SendResponse(ws, $"Failed to send message to {targetUsername}: {ex.Message}");
         }
     }
 }
