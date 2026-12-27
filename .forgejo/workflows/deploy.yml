@@ -59,6 +59,7 @@ jobs:
           for f in www/index.html www/styles.css www/app.js; do
             [ -s "$f" ] || { echo "Missing or empty: $f" >&2; exit 1; }
           done
+          printf 'SERVER_BIN=%s\n' "$asm" > deploy/runtime.env
 
       - name: Test and deploy on the LXC
         env:
