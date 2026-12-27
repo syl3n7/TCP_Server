@@ -254,10 +254,15 @@ function resetTabs() {
 /* ---------- rendering ---------- */
 function addToLog(div, tab = activeTab()) {
   const el = tab.logEl;
-  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
   el.appendChild(div);
   while (el.childElementCount > MAX_LINES) el.firstChild.remove();
-  if (atBottom || tab === activeTab()) el.scrollTop = el.scrollHeight;
+  if (!batchRendering) {
+    // Direct call (disconnect message, error toast, etc.) — scroll immediately
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    if (atBottom || tab === activeTab()) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }
 }
 
 function appendLine(text, cls, tab = activeTab()) {
@@ -331,22 +336,51 @@ function renderLine(raw) {
   renderPlain(raw);
 }
 
-// Server ends every message with '\n' (TCP may merge or split them), so buffer
-// until a newline. If an older server sends no newline, flush after a short idle.
-let rxBuf = '', rxTimer = null;
+// --- batching for smooth DOM under burst ---
+const pendingLines = [];
+let flushScheduled = false;
+let batchRendering = false;
+let rxBuf = '';
 
-function flushRxBuf() {
-  clearTimeout(rxTimer);
-  if (rxBuf) { const t = rxBuf; rxBuf = ''; renderLine(t); }
+function scheduleFlush() {
+  if (flushScheduled) return;
+  flushScheduled = true;
+  requestAnimationFrame(flushPending);
+}
+
+function flushPending() {
+  flushScheduled = false;
+  if (pendingLines.length === 0) return;
+  const batch = pendingLines.splice(0, pendingLines.length);
+
+  // Snapshot "was at bottom" for the active tab before any DOM writes
+  const active = activeTab();
+  const wasAtBottom = active
+    ? (active.logEl.scrollHeight - active.logEl.scrollTop - active.logEl.clientHeight < 40)
+    : false;
+
+  batchRendering = true;
+  try {
+    for (const line of batch) renderLine(line);
+  } finally {
+    batchRendering = false;
+  }
+
+  // One scroll at the end if the tab was at bottom before batch
+  const activeNow = activeTab();
+  if (activeNow && wasAtBottom && activeNow === active && activeNow.logEl) {
+    activeNow.logEl.scrollTop = activeNow.logEl.scrollHeight;
+  }
 }
 
 function appendMessage(chunk) {
   rxBuf += chunk;
   const parts = rxBuf.split('\n');
   rxBuf = parts.pop();
-  for (const line of parts) renderLine(line);
-  clearTimeout(rxTimer);
-  if (rxBuf) rxTimer = setTimeout(flushRxBuf, 150);
+  for (const line of parts) {
+    if (line.trim()) pendingLines.push(line);
+  }
+  scheduleFlush();
 }
 
 /* ---------- connection ---------- */
@@ -384,8 +418,8 @@ function connect(mode) {
   };
 
   thisWs.onclose = () => {
-    if (ws !== thisWs) return;   // ← the critical guard
-    flushRxBuf();
+    if (ws !== thisWs) return;
+    if (pendingLines.length > 0) flushPending();
     setStatus(false);
     appendLine('* disconnected', 'sys', tabs.get('system'));
     ws = null;
@@ -402,7 +436,7 @@ function disconnect() {
   ws.onclose = null;
   ws.close();
   ws = null;
-  flushRxBuf();
+  if (pendingLines.length > 0) flushPending();
   setStatus(false);
   appendLine('* disconnected', 'sys', tabs.get('system'));
 }
