@@ -11,7 +11,7 @@ static partial class TCPServer
     {
         if (string.IsNullOrWhiteSpace(roomName) || roomName.Contains(" "))
         {
-            SendResponse(ws, "Room name cannot be empty or contain spaces.");
+            SendSys(ws, "Room name cannot be empty or contain spaces.");
             return;
         }
 
@@ -19,12 +19,12 @@ static partial class TCPServer
         {
             if (chatRooms.ContainsKey(roomName.ToLower()))
             {
-                SendResponse(ws, $"Room '{roomName}' already exists.");
+                SendSys(ws, $"Room '{roomName}' already exists.");
                 return;
             }
 
             chatRooms[roomName.ToLower()] = new ChatRoom(roomName);
-            SendResponse(ws, $"Room '{roomName}' created successfully.");
+            SendSys(ws, $"Room '{roomName}' created successfully.");
             Console.WriteLine($"Room '{roomName}' created by {clientInfo.Username}");
         }
     }
@@ -34,7 +34,7 @@ static partial class TCPServer
         {
             if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom? targetRoom))
             {
-                SendResponse(ws, $"Room '{roomName}' does not exist.");
+                SendSys(ws, $"Room '{roomName}' does not exist.");
                 return;
             }
 
@@ -50,7 +50,7 @@ static partial class TCPServer
             targetRoom.AddClient(clientInfo);
             clientInfo.CurrentRoom = targetRoom;
 
-            SendResponse(ws, $"You have joined the room '{roomName}'.");
+            SendSys(ws, $"You have joined the room '{roomName}'.");
             SendJson(ws, new Evt { T = "joined", Room = targetRoom.Name });
             targetRoom.BroadcastMessage("Server", $"{clientInfo.Username} has joined the room.");
         }
@@ -61,7 +61,7 @@ static partial class TCPServer
         {
             if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom? room))
             {
-                SendResponse(ws, $"Room '{roomName}' does not exist.");
+                SendSys(ws, $"Room '{roomName}' does not exist.");
                 return;
             }
 
@@ -72,7 +72,7 @@ static partial class TCPServer
             SendJson(ws, new Evt { T = "joined", Room = room.Name });
             if (!already)
             {
-                SendResponse(ws, $"You have joined the room '{room.Name}'.");
+                SendSys(ws, $"You have joined the room '{room.Name}'.");
                 room.BroadcastMessage("Server", $"{ci.Username} has joined the room.");
             }
         }
@@ -84,13 +84,13 @@ static partial class TCPServer
             if (!chatRooms.TryGetValue(roomName.ToLower(), out ChatRoom? room) ||
                 !ci.RoomNames().Contains(room.Name.ToLower()))
             {
-                SendResponse(ws, $"You are not in room '{roomName}'.");
+                SendSys(ws, $"You are not in room '{roomName}'.");
                 return;
             }
 
             if (ci.RoomNames().Count <= 1)
             {
-                SendResponse(ws, "You can't leave your only room.");
+                SendSys(ws, "You can't leave your only room.");
                 return;
             }
 
@@ -101,7 +101,7 @@ static partial class TCPServer
                 ci.CurrentRoom = chatRooms[ci.RoomNames().First()];
 
             SendJson(ws, new Evt { T = "left", Room = room.Name });
-            SendResponse(ws, $"You have left the room '{room.Name}'.");
+            SendSys(ws, $"You have left the room '{room.Name}'.");
         }
     }
     static void ListRooms(WebSocket ws)
@@ -117,7 +117,7 @@ static partial class TCPServer
             }
         }
 
-        SendResponse(ws, roomList.ToString());
+        SendSys(ws, roomList.ToString());
     }
     static void ListUsers(WebSocket ws, bool isAdmin)
     {
@@ -167,7 +167,7 @@ static partial class TCPServer
             }
         }
 
-        SendResponse(ws, userList.ToString());
+        SendSys(ws, userList.ToString());
     }
     static void SendDirectMessage(string targetUsername, string message, ClientInfo sender, WebSocket ws)
     {
@@ -185,22 +185,22 @@ static partial class TCPServer
 
         if (recipient == null)
         {
-            SendResponse(ws, $"User '{targetUsername}' not found or not connected.");
+            SendSys(ws, $"User '{targetUsername}' not found or not connected.");
             return;
         }
 
         // Send message to recipient
         try
         {
-            TCPServer.SendResponse(recipient.Ws, $"[DM from {sender.Username}]: {message}");
+            TCPServer.SendSys(recipient.Ws, $"[DM from {sender.Username}]: {message}");
 
             // Confirmation to sender
-            SendResponse(ws, $"[DM to {targetUsername}]: {message}");
+            SendSys(ws, $"[DM to {targetUsername}]: {message}");
             Console.WriteLine($"DM from {sender.Username} to {targetUsername}");
         }
         catch (Exception ex)
         {
-            SendResponse(ws, $"Failed to send message to {targetUsername}: {ex.Message}");
+            SendSys(ws, $"Failed to send message to {targetUsername}: {ex.Message}");
         }
     }
 }

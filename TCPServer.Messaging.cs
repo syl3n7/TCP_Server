@@ -28,12 +28,12 @@ static partial class TCPServer
     static string TranslateJson(string line, out string? room)
     {
         room = null;
-        if (line.Length == 0 || line[0] != '{') return line;
+        if (line.Length == 0 || line[0] != '{') return "";   // reject plain text
         try
         {
             using var doc = JsonDocument.Parse(line);
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return line;
+            if (root.ValueKind != JsonValueKind.Object) return "";
             string Get(string key) =>
                 root.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? "") : "";
 
@@ -43,19 +43,19 @@ static partial class TCPServer
                 case "register": return $"/register {Get("user")}:{Get("pass")}";
                 case "msg":
                     string rm = Get("room");
-                    if (rm.Length > 0) room = rm;      // chat goes to this room (must be a member)
+                    if (rm.Length > 0) room = rm;
                     return Get("body");
-                case "join":     return $"/join {Get("room")}";    // additive: keeps your other rooms
+                case "join":     return $"/join {Get("room")}";
                 case "leave":    return $"/leave {Get("room")}";
-                case "typing":
-                    string rm2 = Get("room");
-                    if (rm2.Length > 0) room = rm2;
-                    return "/typing";
                 case "dm":       return $"/dm {Get("to")} {Get("body")}";
+                case "typing":
+                    string trm = Get("room");
+                    if (trm.Length > 0) room = trm;
+                    return "/typing";
                 default:         return "";
             }
         }
-        catch (JsonException) { return line; }
+        catch (JsonException) { return ""; }   // was: return line — now text is dead
     }
     static void LogMessage(string username, string roomName, string message)
     {
@@ -68,6 +68,21 @@ static partial class TCPServer
         {
             Console.WriteLine($"Error logging message: {ex.Message}");
         }
+    }
+
+    internal static void SendSys(WebSocket ws, string body, string? room = null)
+    {
+        SendJson(ws, new Evt { T = "sys", Room = room, Body = body, Ts = DateTime.UtcNow.ToString("o") });
+    }
+
+    internal static void SendOk(WebSocket ws, string what, string? extra = null)
+    {
+        SendJson(ws, new Evt { T = "ok", Body = extra ?? what, Ts = DateTime.UtcNow.ToString("o") });
+    }
+
+    internal static void SendErr(WebSocket ws, string body, string? room = null)
+    {
+        SendJson(ws, new Evt { T = "err", Room = room, Body = body });
     }
 
     //send timestamp to client

@@ -84,7 +84,7 @@ static partial class TCPServer
             }
 
             // ---- WebSocket application layer (same protocol as before) ----
-            SendResponse(ws, "Welcome to Secure TCP server!\r\nPlease authenticate using:\r\n/login username:password\r\n/register username:password");
+            SendJson(ws, new Evt { T = "welcome", Body = "Secure Chat", Ts = DateTime.UtcNow.ToString("o") });
 
             var reader = new MessageReader(ws);
 
@@ -112,7 +112,7 @@ static partial class TCPServer
                                 if (DateTime.Now < banExpiry)
                                 {
                                     TimeSpan remaining = banExpiry - DateTime.Now;
-                                    SendResponse(ws, $"Your account is banned. Ban expires in {(int)remaining.TotalMinutes} minutes.");
+                                    SendErr(ws, "banned");
                                     return;
                                 }
                                 else
@@ -134,11 +134,11 @@ static partial class TCPServer
                                 generalRoom.AddClient(clientInfo);
                             }
 
-                            SendResponse(ws, "Login successful! You have joined the 'general' room. You can now chat.");
+                            SendOk(ws, "login", "general");
                         }
                         else
                         {
-                            SendResponse(ws, "Authentication failed. Try again.");
+                            SendErr(ws, "Authentication failed");
                         }
                     }
                 }
@@ -162,17 +162,17 @@ static partial class TCPServer
                                 generalRoom.AddClient(clientInfo);
                             }
 
-                            SendResponse(ws, "Registration successful! You have joined the 'general' room. You can now chat.");
+                            SendOk(ws, "register", "general");
                         }
                         else
                         {
-                            SendResponse(ws, "Registration failed. Username may already exist.");
+                            SendErr(ws, "Registration failed: username may exist");
                         }
                     }
                 }
                 else
                 {
-                    SendResponse(ws, "Invalid command. Use '/login username:password' or '/register username:password'");
+                    SendErr(ws, "not authenticated");
                 }
             }
 
@@ -351,7 +351,6 @@ static partial class TCPServer
                 else
                 {
                     activeRoom.BroadcastMessage(clientInfo.Username, message);
-                    SendResponse(ws, $"[{activeRoom.Name}] You: {message}");
                     SendJson(ws, new Evt
                     {
                         T = "msg",

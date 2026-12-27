@@ -36,7 +36,6 @@ class ChatRoom
             {
                 if (client.Username != sender)
                 {
-                    TCPServer.SendResponse(client.Ws, $"[{Name}] {sender}: {message}");
                     bool isSys = sender == "Server";
                     TCPServer.SendJson(client.Ws, new Evt
                     {

@@ -160,7 +160,14 @@ function appendLine(text, cls, tab = activeTab()) {
   addToLog(div, tab);
 }
 
-function renderChat(room, who, body, ts) {
+function renderChat(room, who, body, ts) 
+{
+   if (!room)
+    {
+      const prefix = formatTime(ts) ? `[${formatTime(ts)}] ` : '';
+      appendLine(prefix + (who === 'Server' ? body : `${who}: ${body}`), 'sys', activeTab());
+      return;
+    }
   const tab = roomTab(room);
   const div = document.createElement('div');
   div.className = 'line msg';
@@ -189,23 +196,20 @@ function renderChat(room, who, body, ts) {
   addToLog(div, tab);
 }
 
-const CHAT_RE = /^\[([^\]\n]+)\]\s+([^:\n]+):\s(.*)$/s;
-
-function renderPlain(raw) {
-  let cls = 'sys';
-  if (raw.startsWith('*')) cls = 'err';
-  else if (raw.startsWith('Registration successful') || raw.startsWith('Login successful') || raw.includes('joined the')) cls = 'ok';
-  else if (raw.startsWith('- ')) cls = 'list';
-  appendLine(raw, cls);               // answers to commands land in the tab you are looking at
-}
-
 function renderJson(m) {
   switch (m.t) {
     case 'joined': return activate(roomTab(m.room).key);
     case 'left':   return removeRoomTab(m.room);
     case 'msg':    return renderChat(m.room, m.from, m.body, m.ts);
-    case 'sys':    return renderChat(m.room, 'Server', m.body, m.ts);
-    case 'typing': return setTyping(m.room, m.from); 
+    case 'sys': 
+    {
+      if (m.room) return renderChat(m.room, 'Server', m.body, m.ts);
+      // room-less sys: append to whatever tab the user is looking at
+      const prefix = m.ts ? `[${formatTime(m.ts)}] ` : '';
+      return appendLine(prefix + (m.body || ''), 'sys', activeTab());
+    }
+    case 'typing': return setTyping(m.room, m.from);
+    case 'ok':     return appendLine('✓ ' + (m.body || 'ok'), 'ok', activeTab());
     case 'err': {
       const tab = m.room && tabs.get(roomKey(m.room));
       return appendLine('* ' + (m.body ?? 'error'), 'err', tab || activeTab());
@@ -222,26 +226,55 @@ function renderLine(raw) {
     try { m = JSON.parse(raw); } catch {}
     if (m) return renderJson(m);
   }
-  if (CHAT_RE.test(raw)) return;      // text copy of a message that also arrives as JSON
-  renderPlain(raw);
+  // Text protocol retired — anything else is stale or a client-side message
+  if (raw.startsWith('*')) appendLine(raw, 'err');
+  // ignore everything else
 }
 
-// Server ends every message with '\n' (TCP may merge or split them), so buffer
-// until a newline. If an older server sends no newline, flush after a short idle.
-let rxBuf = '', rxTimer = null;
+const pendingLines = [];
+let flushScheduled = false;
+let batchRendering = false;
+let rxBuf = '';
 
-function flushRxBuf() {
-  clearTimeout(rxTimer);
-  if (rxBuf) { const t = rxBuf; rxBuf = ''; renderLine(t); }
+function scheduleFlush() {
+  if (flushScheduled) return;
+  flushScheduled = true;
+  requestAnimationFrame(flushPending);
+}
+
+function flushPending() {
+  flushScheduled = false;
+  if (pendingLines.length === 0) return;
+  const batch = pendingLines.splice(0, pendingLines.length);
+  const active = activeTab();
+  const wasAtBottom = active
+    ? (active.logEl.scrollHeight - active.logEl.scrollTop - active.logEl.clientHeight < 40)
+    : false;
+  batchRendering = true;
+  try { for (const line of batch) renderLine(line); }
+  finally { batchRendering = false; }
+  const activeNow = activeTab();
+  if (activeNow && wasAtBottom && activeNow === active && activeNow.logEl) {
+    activeNow.logEl.scrollTop = activeNow.logEl.scrollHeight;
+  }
 }
 
 function appendMessage(chunk) {
   rxBuf += chunk;
   const parts = rxBuf.split('\n');
   rxBuf = parts.pop();
-  for (const line of parts) renderLine(line);
-  clearTimeout(rxTimer);
-  if (rxBuf) rxTimer = setTimeout(flushRxBuf, 150);
+  for (const line of parts) if (line.trim()) pendingLines.push(line);
+  scheduleFlush();
+}
+
+function addToLog(div, tab = activeTab()) {
+  const el = tab.logEl;
+  el.appendChild(div);
+  while (el.childElementCount > MAX_LINES) el.firstChild.remove();
+  if (!batchRendering) {
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    if (atBottom || tab === activeTab()) el.scrollTop = el.scrollHeight;
+  }
 }
 
 /* ---------- connection ---------- */
@@ -316,13 +349,11 @@ function sendMsg() {
   const inp = document.getElementById('msg');
   const t = inp.value.trim();
   if (!t) return;
-  if (t.startsWith('/')) {
-    send(t);                                   // commands stay text until M8
-  } else {
-    const tab = activeTab();
-    if (!tab || tab.kind !== 'room') return appendLine('* open a room tab to chat (join one on the left)', 'err');
-    sendJson({ t: 'msg', room: tab.room, body: t });
-  }
+  const tab = activeTab();
+  if (!tab || tab.kind !== 'room') return appendLine('* open a room tab first', 'err');
+  // Every command AND every chat goes through the same JSON envelope.
+  // The server's TranslateJson sees body starting with '/' and routes to the command dispatcher.
+  sendJson({ t: 'msg', room: tab.room, body: t });
   inp.value = '';
   inp.focus();
 }
@@ -343,7 +374,8 @@ function joinRoom() {
 function createRoom() {
   const name = roomInput();
   if (!name) return;
-  send('/create-room ' + name);                // one socket = ordered, so the join below runs after the create
+  // create-room is a top-level command; no room context needed
+  sendJson({ t: 'msg', body: '/create-room ' + name });
   sendJson({ t: 'join', room: name });
   document.getElementById('roomName').value = '';
 }
