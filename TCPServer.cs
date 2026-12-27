@@ -17,7 +17,7 @@ static partial class TCPServer
     private static bool synthTestRunning = false;
     private static int synthRunCounter = 0;
 
-    internal static void Main(string[] args)
+    internal static void Run(string[] args)
     {
         // Setup database connection
         SetupDatabaseConfiguration();

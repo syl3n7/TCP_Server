@@ -63,4 +63,29 @@ static partial class TCPServer
             Console.WriteLine($"Error logging message: {ex.Message}");
         }
     }
+
+    //send timestamp to client
+    internal static void SendTimestamp(SslStream stream)
+    {
+        string timestamp = DateTime.UtcNow.ToString("o"); // ISO 8601 format
+        SendResponse(stream, $"{{\"t\":\"timestamp\",\"value\":\"{timestamp}\"}}");
+    }
+
+    //message to client that server is shutting down
+    internal static void SendShutdownMessage(SslStream stream)
+    {
+        SendResponse(stream, "{\"t\":\"shutdown\",\"message\":\"Server is shutting down. Please reconnect later.\"}");
+    }
+
+    //send message to client that server is restarting
+    internal static void SendRestartMessage(SslStream stream)
+    {
+        SendResponse(stream, "{\"t\":\"restart\",\"message\":\"Server is restarting. Please reconnect later .\"}");
+    }
+
+    //send message to client that server is under maintenance
+    internal static void SendMaintenanceMessage(SslStream stream)
+    {
+        SendResponse(stream, "{\"t\":\"maintenance\",\"message\":\"Server is under maintenance. Please reconnect later.\"}");
+    }
 }
