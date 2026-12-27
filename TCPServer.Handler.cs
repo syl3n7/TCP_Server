@@ -20,6 +20,7 @@ static partial class TCPServer
         string? username = null;
         bool isAuthenticated = false;
         ClientInfo? clientInfo = null;
+        string clientIp = "unknown";
 
         try
         {
@@ -30,8 +31,6 @@ static partial class TCPServer
                 clientCertificateRequired: false,
                 checkCertificateRevocation: true);
 
-            Console.WriteLine($"Secure connection established with {(tcpClient.Client.RemoteEndPoint?.ToString() ?? "unknown")}");
-
             // ---- HTTP layer ----
             var req = ReadHttpRequest(sslStream);
             if (req == null)
@@ -40,17 +39,23 @@ static partial class TCPServer
                 return;
             }
 
-            string clientIp = "unknown";
+            //ip extraction from headers
             if (req.Headers.TryGetValue("x-real-ip", out var xri) && !string.IsNullOrWhiteSpace(xri))
                 clientIp = xri;
             else if (req.Headers.TryGetValue("x-forwarded-for", out var xff) && !string.IsNullOrWhiteSpace(xff))
                 clientIp = xff.Split(',')[0].Trim();
             else if (tcpClient.Client.RemoteEndPoint is IPEndPoint ep)
                 clientIp = ep.Address.ToString();
-
+     
             if (req.Method == "GET" && (req.Path == "/" || req.Path == "/index.html"))
             {
                 ServeIndexHtml(sslStream);
+                return;
+            }
+
+            if (req.Method == "GET" && req.Path == "/healthz")
+            {
+                WriteHttpResponse(sslStream, 200, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("ok\n"));
                 return;
             }
 
@@ -59,6 +64,7 @@ static partial class TCPServer
                 && upgrade.Equals("websocket", StringComparison.OrdinalIgnoreCase)
                 && req.Headers.TryGetValue("sec-websocket-key", out var wsKey))
             {
+                Console.WriteLine($"WS connect from {clientIp}");
                 WriteSwitchingProtocols(sslStream, ComputeAccept(wsKey));
                 ws = WebSocket.CreateFromStream(
                     sslStream,
@@ -358,7 +364,11 @@ static partial class TCPServer
             }
 
             lock (clientLock) { clients.Remove(tcpClient); }
-            Console.WriteLine($"Client {username ?? "unknown"} disconnected. Total clients: {clients.Count}");
+            // Only log disconnects for real WebSocket clients (not health-check GETs)
+            if (ws != null)
+            {
+                Console.WriteLine($"Client {username ?? "unknown"} ({clientIp}) disconnected. Total clients: {clients.Count}");
+            }
             try { ws?.Dispose(); } catch { }
             try { sslStream?.Dispose(); } catch { }
             try { tcpClient.Close(); } catch { }

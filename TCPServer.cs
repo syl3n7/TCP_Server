@@ -43,8 +43,7 @@ static partial class TCPServer
         while (true)
         {
             TcpClient client = server.AcceptTcpClient();
-            Console.WriteLine($"New connection from {(client.Client.RemoteEndPoint?.ToString() ?? "unknown")}");
-
+            
             Thread clientThread = new Thread(new ParameterizedThreadStart(HandleSecureClient));
             clientThread.Start(new SecureClientState { Client = client, Certificate = serverCertificate });
         }
