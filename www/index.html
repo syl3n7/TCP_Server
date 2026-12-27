@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TCP Chat</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header>
+  <h1>💬 TCP Chat</h1>
+  <div class="status">
+    <span id="statusText">Disconnected</span>
+    <span class="dot" id="dot"></span>
+  </div>
+</header>
+
+<div class="layout">
+  <aside>
+    <div>
+      <div class="section-title">Account</div>
+      <div class="field">
+        <label for="user">Username</label>
+        <input id="user" autocomplete="username">
+      </div>
+      <div class="field">
+        <label for="pass">Password</label>
+        <input id="pass" type="password" autocomplete="current-password">
+      </div>
+      <div class="btn-row">
+        <button class="primary" onclick="connect('login')">Login</button>
+        <button onclick="connect('register')">Register</button>
+      </div>
+      <div class="btn-row">
+        <button class="ghost" id="disconnectBtn" onclick="disconnect()" disabled>Disconnect</button>
+      </div>
+    </div>
+
+    <div>
+      <div class="section-title">Rooms</div>
+      <div class="field">
+        <label for="roomName">Room name</label>
+        <input id="roomName" placeholder="e.g. dev" autocomplete="off">
+      </div>
+      <div class="btn-row">
+        <button id="joinBtn" onclick="joinRoom()">Join</button>
+        <button id="createBtn" onclick="createRoom()">Create + join</button>
+      </div>
+    </div>
+
+    <div>
+      <div class="section-title">Quick commands</div>
+      <div class="commands">
+        <button onclick="send('/list-rooms')">/list-rooms</button>
+        <button onclick="send('/users')">/users</button>
+        <button onclick="send('/help')">/help</button>
+      </div>
+    </div>
+  </aside>
+
+  <main>
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <div id="logs"></div>
+    <div class="composer">
+      <input id="msg" placeholder="Type a message or command…" autocomplete="off">
+      <button class="primary" onclick="sendMsg()">Send</button>
+    </div>
+  </main>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

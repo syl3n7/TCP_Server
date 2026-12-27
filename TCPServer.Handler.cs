@@ -49,7 +49,7 @@ static partial class TCPServer
 
             if (req.Method == "GET" && (req.Path == "/" || req.Path == "/index.html"))
             {
-                ServeIndexHtml(sslStream);
+                ServeStaticFile(sslStream, req.Path);
                 return;
             }
 
@@ -72,10 +72,14 @@ static partial class TCPServer
                     subProtocol: null,
                     keepAliveInterval: TimeSpan.FromSeconds(30));
             }
+            else if (req.Method == "GET")
+            {
+                ServeStaticFile(sslStream, req.Path);
+                return;
+            }
             else
             {
-                WriteHttpResponse(sslStream, 404, "text/plain; charset=utf-8",
-                    Encoding.UTF8.GetBytes("Not found\n"));
+                WriteHttpResponse(sslStream, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Not found\n"));
                 return;
             }
 
@@ -444,16 +448,38 @@ static partial class TCPServer
         stream.Flush();
     }
 
-    static void ServeIndexHtml(Stream stream)
+    static void ServeStaticFile(Stream stream, string path)
     {
-        if (!File.Exists("index.html"))
+        string fileName = path == "/" ? "index.html" : path.TrimStart('/');
+
+        // Reject path traversal and subdirs — everything served lives in APP_DIR, flat
+        if (fileName.Length == 0 || fileName.Contains('/') || fileName.Contains('\\') || fileName.Contains(".."))
         {
-            WriteHttpResponse(stream, 404, "text/plain; charset=utf-8",
-                Encoding.UTF8.GetBytes("index.html not found on server\n"));
+            WriteHttpResponse(stream, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Not found\n"));
             return;
         }
-        byte[] body = File.ReadAllBytes("index.html");
-        WriteHttpResponse(stream, 200, "text/html; charset=utf-8", body);
+
+        string fullPath = Path.Combine("www", fileName);
+
+        if (!File.Exists(fullPath))
+        {
+            WriteHttpResponse(stream, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Not found\n"));
+            return;
+        }
+
+        string contentType = Path.GetExtension(fileName).ToLowerInvariant() switch
+        {
+            ".html" => "text/html; charset=utf-8",
+            ".css"  => "text/css; charset=utf-8",
+            ".js"   => "application/javascript; charset=utf-8",
+            ".svg"  => "image/svg+xml",
+            ".png"  => "image/png",
+            ".ico"  => "image/x-icon",
+            _       => "application/octet-stream",
+        };
+
+        byte[] body = File.ReadAllBytes(fullPath);
+        WriteHttpResponse(stream, 200, contentType, body);
     }
 
     static void WriteHttpResponse(Stream stream, int status, string contentType, byte[] body)
