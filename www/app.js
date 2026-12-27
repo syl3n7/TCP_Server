@@ -1,11 +1,82 @@
 let ws = null;
 let currentUser = '';
+let currentPass = '';
+let isAuthed = false;
+let autoLoginAttempt = false;
 const MAX_LINES = 2000;
+const CREDS_KEY = 'tcpchat_creds';
+
 const tabsEl        = document.getElementById('tabs');
 const logsEl        = document.getElementById('logs');
 const dot           = document.getElementById('dot');
 const statusText    = document.getElementById('statusText');
-const disconnectBtn = document.getElementById('disconnectBtn');
+const loginScreen   = document.getElementById('loginScreen');
+const appScreen     = document.getElementById('appScreen');
+const loginStatus   = document.getElementById('loginStatus');
+
+/* ---------- credentials storage ---------- */
+function saveCreds(user, pass) {
+  try { localStorage.setItem(CREDS_KEY, JSON.stringify({ user, pass })); } catch {}
+}
+function loadCreds() {
+  try { return JSON.parse(localStorage.getItem(CREDS_KEY) || 'null'); } catch { return null; }
+}
+function clearCreds() {
+  try { localStorage.removeItem(CREDS_KEY); } catch {}
+}
+
+/* ---------- login/app screen toggle ---------- */
+function showLogin(message, isError) {
+  loginScreen.hidden = false;
+  appScreen.hidden = true;
+  if (loginStatus) {
+    loginStatus.textContent = message || '';
+    loginStatus.className = 'login-status' + (isError ? ' error' : (message ? ' success' : ''));
+  }
+}
+function showApp() {
+  loginScreen.hidden = true;
+  appScreen.hidden = false;
+}
+
+/* ---------- user chip ---------- */
+function setUserChip(username) {
+  const nameEl = document.getElementById('userChipName');
+  const avEl = document.getElementById('userChipAvatar');
+  if (nameEl) nameEl.textContent = username;
+  if (avEl) {
+    avEl.textContent = (username[0] || '?').toUpperCase();
+    avEl.style.background = userColor(username);
+  }
+}
+function toggleAccountMenu(e) {
+  if (e) e.stopPropagation();
+  const pop = document.getElementById('accountPopover');
+  if (pop) pop.hidden = !pop.hidden;
+}
+document.addEventListener('click', e => {
+  const pop = document.getElementById('accountPopover');
+  const chip = document.getElementById('userChip');
+  if (!pop || pop.hidden) return;
+  if (pop.contains(e.target) || (chip && chip.contains(e.target))) return;
+  pop.hidden = true;
+});
+
+/* ---------- auth transitions ---------- */
+function onAuthSuccess() {
+  if (isAuthed) return;
+  isAuthed = true;
+  showApp();
+  if (currentUser && currentPass) saveCreds(currentUser, currentPass);
+  setUserChip(currentUser);
+  autoLoginAttempt = false;
+}
+function onAuthError(msg) {
+  isAuthed = false;
+  if (autoLoginAttempt) clearCreds();
+  autoLoginAttempt = false;
+  showLogin(msg || 'Authentication failed', true);
+}
 
 /* ---------- color per user ---------- */
 function userColor(name) {
@@ -50,8 +121,8 @@ function updateTypingDisplay() {
 }
 
 /* ---------- member state ---------- */
-const membersByRoom = new Map();  // roomKey -> Set<username>
-const usersFetched  = new Set();  // roomKeys for which we've issued /users
+const membersByRoom = new Map();
+const usersFetched  = new Set();
 
 function addMember(room, user) {
   const key = roomKey(room);
@@ -131,10 +202,9 @@ function formatTime(iso) {
 function setStatus(online) {
   dot.classList.toggle('online', online);
   statusText.textContent = online ? 'Connected' : 'Disconnected';
-  disconnectBtn.disabled = !online;
 }
 
-/* ---------- tabs (channel list) ---------- */
+/* ---------- tabs ---------- */
 const tabs = new Map();
 let activeKey = 'system';
 const roomKey = room => 'room:' + room.toLowerCase();
@@ -192,7 +262,8 @@ function activate(key) {
   lastTypingSent = 0;
   updateTypingDisplay();
   renderMemberList();
-  document.getElementById('msg').focus();
+  const msgEl = document.getElementById('msg');
+  if (msgEl && !appScreen.hidden) msgEl.focus();
 }
 function removeRoomTab(room) {
   const tab = tabs.get(roomKey(room));
@@ -214,7 +285,7 @@ function resetTabs() {
   membersByRoom.clear();
   usersFetched.clear();
   makeTab('system', 'system', 'system');
-  activate('system');
+  activeKey = 'system';
 }
 
 /* ---------- batching ---------- */
@@ -289,9 +360,8 @@ function renderChat(room, who, body, ts) {
   }
 
   clearTyping(room, who);
-  addMember(room, who);  // self-heal: speaking implies membership
+  addMember(room, who);
 
-  // Group consecutive messages from same user within 5 min
   const last = tab.logEl.lastElementChild;
   let grouped = false;
   if (last && last.dataset.user === who && last.dataset.ts) {
@@ -342,8 +412,11 @@ function renderChat(room, who, body, ts) {
 }
 
 function renderJson(m) {
+  const body = m.body || '';
+
   switch (m.t) {
     case 'joined': {
+      if (!isAuthed) onAuthSuccess();
       const tab = roomTab(m.room);
       activate(tab.key);
       const key = roomKey(m.room);
@@ -353,27 +426,39 @@ function renderJson(m) {
       }
       return;
     }
-    case 'left':   return removeRoomTab(m.room);
-    case 'msg':    return renderChat(m.room, m.from, m.body, m.ts);
+    case 'left': return removeRoomTab(m.room);
+    case 'msg':  return renderChat(m.room, m.from, m.body, m.ts);
     case 'sys': {
-      const parsedUsers = parseUsersResponse(m.body);
+      if (/^(Login|Registration) successful/i.test(body)) {
+        if (!isAuthed) onAuthSuccess();
+        return;
+      }
+      if (/^(Authentication failed|Registration failed|Your account is banned)/i.test(body)) {
+        onAuthError(body);
+        return;
+      }
+      const parsedUsers = parseUsersResponse(body);
       if (parsedUsers) { setRoomMembers(parsedUsers.room, parsedUsers.users); return; }
       if (m.room) {
-        const jl = parseSysJoinLeave(m.body);
+        const jl = parseSysJoinLeave(body);
         if (jl?.type === 'join') addMember(m.room, jl.user);
         else if (jl?.type === 'leave') removeMember(m.room, jl.user);
+        return renderChat(m.room, 'Server', body, m.ts);
       }
-      if (m.room) return renderChat(m.room, 'Server', m.body, m.ts);
       const prefix = m.ts ? `[${formatTime(m.ts)}] ` : '';
-      return appendLine(prefix + (m.body || ''), 'sys', activeTab());
+      return appendLine(prefix + body, 'sys', activeTab());
     }
     case 'typing': return setTyping(m.room, m.from);
-    case 'ok':     return appendLine('✓ ' + (m.body || 'ok'), 'ok', activeTab());
-    case 'err': {
-      const tab = m.room && tabs.get(roomKey(m.room));
-      return appendLine('* ' + (m.body ?? 'error'), 'err', tab || activeTab());
+    case 'ok': {
+      if (!isAuthed) { onAuthSuccess(); return; }
+      return;
     }
-    default:       return appendLine(JSON.stringify(m), 'sys');
+    case 'err': {
+      if (!isAuthed) { onAuthError(body || 'Authentication failed'); return; }
+      const tab = m.room && tabs.get(roomKey(m.room));
+      return appendLine('* ' + (body || 'error'), 'err', tab || activeTab());
+    }
+    default: return appendLine(JSON.stringify(m), 'sys');
   }
 }
 
@@ -385,11 +470,11 @@ function renderLine(raw) {
     try { m = JSON.parse(raw); } catch {}
     if (m) return renderJson(m);
   }
-  if (raw.startsWith('*')) appendLine(raw, 'err');
 }
 
 /* ---------- connection ---------- */
-function connect(mode) {
+function connect(mode, userArg, passArg) {
+  isAuthed = false;
   if (ws) {
     ws.onclose = null; ws.onmessage = null; ws.onerror = null;
     ws.close(); ws = null;
@@ -397,12 +482,16 @@ function connect(mode) {
   resetTabs();
   rxBuf = '';
 
-  const user = document.getElementById('user').value.trim();
-  const pass = document.getElementById('pass').value.trim();
-  if (!user || !pass) return appendLine('* username and password required', 'err');
-  if (user.includes(':') || pass.includes(':')) return appendLine("* ':' is not allowed", 'err');
+  const user = (userArg ?? document.getElementById('user').value).trim();
+  const pass = (passArg ?? document.getElementById('pass').value).trim();
+  if (!user || !pass) return showLogin('Username and password required', true);
+  if (user.includes(':') || pass.includes(':')) return showLogin("':' is not allowed", true);
 
   currentUser = user;
+  currentPass = pass;
+  autoLoginAttempt = !!(userArg && passArg);
+  showLogin('Connecting…', false);
+
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
   const thisWs = new WebSocket(proto + location.host + '/ws');
   ws = thisWs;
@@ -420,22 +509,30 @@ function connect(mode) {
     if (ws !== thisWs) return;
     flushPendingIfAny();
     setStatus(false);
-    appendLine('* disconnected', 'sys', tabs.get('system'));
+    isAuthed = false;
     ws = null;
+    showLogin('Connection lost', true);
   };
   thisWs.onerror = () => {
     if (ws !== thisWs) return;
-    appendLine('* websocket error', 'err');
   };
 }
-function disconnect() {
-  if (!ws) return;
-  ws.onclose = null;
-  ws.close();
-  ws = null;
+
+function logout() {
+  clearCreds();
+  const pop = document.getElementById('accountPopover');
+  if (pop) pop.hidden = true;
+  if (ws) {
+    ws.onclose = null;
+    ws.close();
+    ws = null;
+  }
   flushPendingIfAny();
   setStatus(false);
-  appendLine('* disconnected', 'sys', tabs.get('system'));
+  isAuthed = false;
+  currentUser = '';
+  currentPass = '';
+  showLogin('Signed out', false);
 }
 
 function sendJson(obj) {
@@ -448,7 +545,6 @@ function sendCommand(body) {
   if (!tab || tab.kind !== 'room') return appendLine('* open a channel first', 'err');
   sendJson({ t: 'msg', room: tab.room, body });
 }
-
 function sendMsg() {
   const inp = document.getElementById('msg');
   const t = inp.value.trim();
@@ -492,4 +588,16 @@ document.getElementById('msg').addEventListener('keydown', e => { if (e.key === 
 document.getElementById('pass').addEventListener('keydown', e => { if (e.key === 'Enter') connect('login'); });
 document.getElementById('roomName').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(); });
 
+/* ---------- init ---------- */
 resetTabs();
+
+(function init() {
+  const creds = loadCreds();
+  if (creds && creds.user && creds.pass) {
+    document.getElementById('user').value = creds.user;
+    document.getElementById('pass').value = creds.pass;
+    connect('login', creds.user, creds.pass);
+  } else {
+    showLogin('', false);
+  }
+})();

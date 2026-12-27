@@ -7,76 +7,102 @@
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-<header>
-  <h1>💬 TCP Chat</h1>
-  <div class="status">
-    <span id="statusText">Disconnected</span>
-    <span class="dot" id="dot"></span>
-  </div>
-</header>
 
-<div class="layout">
-  <aside class="sidebar-left">
-    <div class="sidebar-section">
-      <div class="section-title">Account</div>
-      <div class="field">
-        <label for="user">Username</label>
-        <input id="user" autocomplete="username">
-      </div>
-      <div class="field">
-        <label for="pass">Password</label>
-        <input id="pass" type="password" autocomplete="current-password">
-      </div>
-      <div class="btn-row">
-        <button class="primary" onclick="connect('login')">Login</button>
-        <button onclick="connect('register')">Register</button>
-      </div>
-      <div class="btn-row">
-        <button class="ghost" id="disconnectBtn" onclick="disconnect()" disabled>Disconnect</button>
-      </div>
+<!-- ==================== LOGIN SCREEN ==================== -->
+<div class="login-screen" id="loginScreen">
+  <div class="login-card">
+    <div class="login-brand">
+      <span class="login-logo">💬</span>
+      <h1>TCP Chat</h1>
     </div>
+    <div class="login-field">
+      <label for="user">Username</label>
+      <input id="user" autocomplete="username" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="login-field">
+      <label for="pass">Password</label>
+      <input id="pass" type="password" autocomplete="current-password">
+    </div>
+    <div class="login-actions">
+      <button class="primary" onclick="connect('login')">Login</button>
+      <button onclick="connect('register')">Register</button>
+    </div>
+    <div class="login-status" id="loginStatus"></div>
+    <div class="login-footer">
+      Credentials are stored locally in this browser for auto-login.
+    </div>
+  </div>
+</div>
 
-    <div class="sidebar-section">
-      <div class="section-title">Channels</div>
-      <div class="channel-list" id="tabs"></div>
-      <div class="channel-add">
-        <input id="roomName" placeholder="channel name" autocomplete="off">
-        <div class="btn-row">
-          <button id="joinBtn" onclick="joinRoom()">Join</button>
-          <button id="createBtn" onclick="createRoom()">Create</button>
+<!-- ==================== APP SCREEN ==================== -->
+<div class="app-screen" id="appScreen" hidden>
+  <header>
+    <h1>💬 TCP Chat</h1>
+    <div class="status">
+      <span id="statusText">Disconnected</span>
+      <span class="dot" id="dot"></span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar-left">
+      <div class="sidebar-section">
+        <div class="section-title">Channels</div>
+        <div class="channel-list" id="tabs"></div>
+        <div class="channel-add">
+          <input id="roomName" placeholder="channel name" autocomplete="off">
+          <div class="btn-row">
+            <button id="joinBtn" onclick="joinRoom()">Join</button>
+            <button id="createBtn" onclick="createRoom()">Create</button>
+          </div>
         </div>
       </div>
-    </div>
 
-    <div class="sidebar-section">
-      <div class="section-title">Commands</div>
-      <div class="commands">
-        <button onclick="sendCommand('/list-rooms')">/list-rooms</button>
-        <button onclick="sendCommand('/users')">/users</button>
-        <button onclick="sendCommand('/help')">/help</button>
+      <div class="sidebar-section">
+        <div class="section-title">Commands</div>
+        <div class="commands">
+          <button onclick="sendCommand('/list-rooms')">/list-rooms</button>
+          <button onclick="sendCommand('/users')">/users</button>
+          <button onclick="sendCommand('/help')">/help</button>
+        </div>
       </div>
-    </div>
-  </aside>
 
-  <main>
-    <div id="logs"></div>
-    <div class="composer-area">
-      <div class="typing-indicator" id="typingIndicator"></div>
-      <div class="composer">
-        <input id="msg" placeholder="Type a message or command…" autocomplete="off">
-        <button class="primary" onclick="sendMsg()">Send</button>
+      <div class="user-chip-wrap">
+        <div class="user-chip" id="userChip" onclick="toggleAccountMenu(event)">
+          <div class="user-chip-avatar" id="userChipAvatar">?</div>
+          <div class="user-chip-info">
+            <div class="user-chip-name" id="userChipName">—</div>
+            <div class="user-chip-status">● Online</div>
+          </div>
+          <div class="user-chip-menu-btn">⋯</div>
+        </div>
+        <div class="account-popover" id="accountPopover" hidden>
+          <button class="popover-btn" onclick="logout()">Log Out</button>
+        </div>
       </div>
-    </div>
-  </main>
+    </aside>
 
-  <aside class="sidebar-right">
-    <div class="sidebar-header">
-      <span class="section-title">Members</span>
-      <span class="member-count" id="memberCount"></span>
-    </div>
-    <div class="member-list" id="memberList"></div>
-  </aside>
+    <main>
+      <div id="logs"></div>
+      <div class="composer-area">
+        <div class="typing-indicator" id="typingIndicator"></div>
+        <div class="composer">
+          <input id="msg" placeholder="Type a message or command…" autocomplete="off">
+          <button class="primary" onclick="sendMsg()">Send</button>
+        </div>
+      </div>
+    </main>
+
+    <aside class="sidebar-right">
+      <div class="sidebar-header">
+        <span class="section-title">Members</span>
+        <span class="member-count" id="memberCount"></span>
+      </div>
+      <div class="member-list" id="memberList"></div>
+    </aside>
+  </div>
 </div>
+
 <script src="/app.js"></script>
 </body>
 </html>
