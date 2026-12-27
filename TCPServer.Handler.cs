@@ -178,7 +178,7 @@ static partial class TCPServer
             Console.WriteLine($"Client {username} authenticated and joined general room. Total clients: {clients.Count}");
 
             clientInfo.CurrentRoom.BroadcastMessage("Server", $"{username} has joined the room.");
-            SendJson(ws, new Evt { T = "joined", Room = clientInfo.CurrentRoom.Name });
+            SendJson(ws, new Evt { T = "joined", Room = clientInfo.CurrentRoom.Name, Ts = DateTime.UtcNow.ToString("o") });
 
             // Main message loop
             while (true)
@@ -344,7 +344,8 @@ static partial class TCPServer
                         T = "msg",
                         Room = activeRoom.Name,
                         From = clientInfo.Username,
-                        Body = message
+                        Body = message,
+                        Ts = DateTime.UtcNow.ToString("o")
                     });
                 }
             }

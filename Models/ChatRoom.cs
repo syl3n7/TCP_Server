@@ -43,7 +43,8 @@ class ChatRoom
                         T = isSys ? "sys" : "msg",
                         Room = Name,
                         From = isSys ? null : sender,
-                        Body = message
+                        Body = message,
+                        Ts = DateTime.UtcNow.ToString("o")
                     });
                 }
             }

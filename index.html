@@ -73,6 +73,7 @@
   .line.msg{padding:1px 0}
   .msg-room{color:var(--muted)}
   .msg-user{color:var(--accent);font-weight:600}
+  .msg-time { color: var(--muted); font-size: 11px; font-family: var(--sans); margin-right: 4px; }
   .line.self .msg-user{color:var(--ok)}
   .composer{display:flex;gap:10px;padding:12px 16px;background:var(--bg-elev);
             border-top:1px solid var(--border);flex-shrink:0}
@@ -155,6 +156,13 @@ const logsEl        = document.getElementById('logs');
 const dot           = document.getElementById('dot');
 const statusText    = document.getElementById('statusText');
 const disconnectBtn = document.getElementById('disconnectBtn');
+
+function formatTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
 
 function setStatus(online) {
   dot.classList.toggle('online', online);
@@ -259,14 +267,21 @@ function appendLine(text, cls, tab = activeTab()) {
   addToLog(div, tab);
 }
 
-function renderChat(room, who, body) {
+function renderChat(room, who, body, ts) {
   const tab = roomTab(room);
   const div = document.createElement('div');
   div.className = 'line msg';
+  const timeStr = formatTime(ts);
   if (who === 'Server') {
     div.classList.add('sys');
-    div.textContent = body;
+    div.textContent = timeStr ? `[${timeStr}] ${body}` : body;
   } else {
+    if (timeStr) {
+      const t = document.createElement('span');
+      t.className = 'msg-time';
+      t.textContent = timeStr + ' ';
+      div.append(t);
+    }
     const u = document.createElement('span'); u.className = 'msg-user'; u.textContent = who + ': ';
     const b = document.createElement('span'); b.textContent = body;
     div.append(u, b);
@@ -294,8 +309,8 @@ function renderJson(m) {
   switch (m.t) {
     case 'joined': return activate(roomTab(m.room).key);
     case 'left':   return removeRoomTab(m.room);
-    case 'msg':    return renderChat(m.room, m.from, m.body);
-    case 'sys':    return renderChat(m.room, 'Server', m.body);
+    case 'msg':    return renderChat(m.room, m.from, m.body, m.ts);
+    case 'sys':    return renderChat(m.room, 'Server', m.body, m.ts);
     case 'err': {
       const tab = m.room && tabs.get(roomKey(m.room));
       return appendLine('* ' + (m.body ?? 'error'), 'err', tab || activeTab());
