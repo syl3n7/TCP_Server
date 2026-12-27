@@ -41,6 +41,8 @@ static partial class TCPServer
             {
                 case "login":    return $"/login {Get("user")}:{Get("pass")}";
                 case "register": return $"/register {Get("user")}:{Get("pass")}";
+                case "resume": return $"/resume {Get("token")}";
+                case "logout": return "/logout";
                 case "msg":
                     string rm = Get("room");
                     if (rm.Length > 0) room = rm;

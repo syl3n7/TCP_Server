@@ -25,6 +25,9 @@ static partial class TCPServer
         // Initialize database and create tables if they don't exist
         InitializeDatabase();
 
+        //session cleanup 
+        StartSessionCleanup();
+
         // Initialize the general chat room
         lock (roomsLock)
         {

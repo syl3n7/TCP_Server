@@ -17,6 +17,7 @@ class ClientInfo
     public string Ip { get; set; }
     public volatile bool MuteBroadcast;
     public DateTime LastTypingTime { get; set; } = DateTime.MinValue;
+    public string? SessionToken { get; set; }
 
     public ClientInfo(TcpClient client, WebSocket ws, string username, ChatRoom room, string ip)
     {

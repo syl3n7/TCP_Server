@@ -127,14 +127,23 @@ static partial class TCPServer
                             isAuthenticated = true;
                             username = user;
 
+                            var session = CreateSession(username);
                             lock (roomsLock)
                             {
                                 ChatRoom generalRoom = chatRooms["general"];
                                 clientInfo = new ClientInfo(tcpClient, ws, username, generalRoom, clientIp);
+                                clientInfo.SessionToken = session.Token;
                                 generalRoom.AddClient(clientInfo);
                             }
 
-                            SendOk(ws, "login", "general");
+                            SendJson(ws, new Evt
+                            {
+                                T = "ok",
+                                Body = "login",
+                                User = username,
+                                Token = session.Token,
+                                Ts = DateTime.UtcNow.ToString("o")
+                            });
                         }
                         else
                         {
@@ -155,18 +164,57 @@ static partial class TCPServer
                             isAuthenticated = true;
                             username = user;
 
+                            var session = CreateSession(username);
                             lock (roomsLock)
                             {
                                 ChatRoom generalRoom = chatRooms["general"];
                                 clientInfo = new ClientInfo(tcpClient, ws, username, generalRoom, clientIp);
+                                clientInfo.SessionToken = session.Token;
                                 generalRoom.AddClient(clientInfo);
                             }
 
-                            SendOk(ws, "register", "general");
+                            SendJson(ws, new Evt
+                            {
+                                T = "ok",
+                                Body = "register",
+                                User = username,
+                                Token = session.Token,
+                                Ts = DateTime.UtcNow.ToString("o")
+                            });
                         }
                         else
                         {
-                            SendErr(ws, "Registration failed: username may exist");
+                            SendErr(ws, "Registration failed: username may already exist");
+                        }
+                    }
+                    else if (message.StartsWith("/resume "))
+                    {
+                        string token = message.Substring(8).Trim();
+                        var sess = GetSession(token);
+                        if (sess != null)
+                        {
+                            isAuthenticated = true;
+                            username = sess.Username;
+
+                            lock (roomsLock)
+                            {
+                                ChatRoom generalRoom = chatRooms["general"];
+                                clientInfo = new ClientInfo(tcpClient, ws, username, generalRoom, clientIp);
+                                clientInfo.SessionToken = token;
+                                generalRoom.AddClient(clientInfo);
+                            }
+
+                            SendJson(ws, new Evt
+                            {
+                                T = "ok",
+                                Body = "resume",
+                                User = username,
+                                Ts = DateTime.UtcNow.ToString("o")
+                            });
+                        }
+                        else
+                        {
+                            SendJson(ws, new Evt { T = "err", Body = "invalid_token" });
                         }
                     }
                 }
@@ -278,7 +326,8 @@ static partial class TCPServer
 
                         case "/quit":
                         case "/logout":
-                            SendResponse(ws, "Logging out. Goodbye!");
+                            DeleteSession(clientInfo.SessionToken);
+                            SendJson(ws, new Evt { T = "ok", Body = "logout", Ts = DateTime.UtcNow.ToString("o") });
                             return;
 
                         case "/create-room":
@@ -478,12 +527,12 @@ static partial class TCPServer
         string contentType = Path.GetExtension(fileName).ToLowerInvariant() switch
         {
             ".html" => "text/html; charset=utf-8",
-            ".css"  => "text/css; charset=utf-8",
-            ".js"   => "application/javascript; charset=utf-8",
-            ".svg"  => "image/svg+xml",
-            ".png"  => "image/png",
-            ".ico"  => "image/x-icon",
-            _       => "application/octet-stream",
+            ".css" => "text/css; charset=utf-8",
+            ".js" => "application/javascript; charset=utf-8",
+            ".svg" => "image/svg+xml",
+            ".png" => "image/png",
+            ".ico" => "image/x-icon",
+            _ => "application/octet-stream",
         };
 
         byte[] body = File.ReadAllBytes(fullPath);

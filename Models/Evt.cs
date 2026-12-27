@@ -6,4 +6,6 @@ class Evt
     public string? To { get; set; }
     public string? Body { get; set; }
     public string? Ts { get; set; }
+    public string? Token { get; set; }
+    public string? User { get; set; }
 }
