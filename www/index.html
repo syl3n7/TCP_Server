@@ -16,8 +16,8 @@
 </header>
 
 <div class="layout">
-  <aside>
-    <div>
+  <aside class="sidebar-left">
+    <div class="sidebar-section">
       <div class="section-title">Account</div>
       <div class="field">
         <label for="user">Username</label>
@@ -36,30 +36,29 @@
       </div>
     </div>
 
-    <div>
-      <div class="section-title">Rooms</div>
-      <div class="field">
-        <label for="roomName">Room name</label>
-        <input id="roomName" placeholder="e.g. dev" autocomplete="off">
-      </div>
-      <div class="btn-row">
-        <button id="joinBtn" onclick="joinRoom()">Join</button>
-        <button id="createBtn" onclick="createRoom()">Create + join</button>
+    <div class="sidebar-section">
+      <div class="section-title">Channels</div>
+      <div class="channel-list" id="tabs"></div>
+      <div class="channel-add">
+        <input id="roomName" placeholder="channel name" autocomplete="off">
+        <div class="btn-row">
+          <button id="joinBtn" onclick="joinRoom()">Join</button>
+          <button id="createBtn" onclick="createRoom()">Create</button>
+        </div>
       </div>
     </div>
 
-    <div>
-      <div class="section-title">Quick commands</div>
+    <div class="sidebar-section">
+      <div class="section-title">Commands</div>
       <div class="commands">
-        <button onclick="send('/list-rooms')">/list-rooms</button>
-        <button onclick="send('/users')">/users</button>
-        <button onclick="send('/help')">/help</button>
+        <button onclick="sendCommand('/list-rooms')">/list-rooms</button>
+        <button onclick="sendCommand('/users')">/users</button>
+        <button onclick="sendCommand('/help')">/help</button>
       </div>
     </div>
   </aside>
 
   <main>
-    <div class="tabs" id="tabs" role="tablist"></div>
     <div id="logs"></div>
     <div class="composer-area">
       <div class="typing-indicator" id="typingIndicator"></div>
@@ -69,6 +68,14 @@
       </div>
     </div>
   </main>
+
+  <aside class="sidebar-right">
+    <div class="sidebar-header">
+      <span class="section-title">Members</span>
+      <span class="member-count" id="memberCount"></span>
+    </div>
+    <div class="member-list" id="memberList"></div>
+  </aside>
 </div>
 <script src="/app.js"></script>
 </body>
