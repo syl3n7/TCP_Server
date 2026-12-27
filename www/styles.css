@@ -258,3 +258,10 @@ main{display:flex;flex-direction:column;min-height:0;min-width:0}
   .sidebar-right{display:none}
   .sidebar-left{border-right:0;border-bottom:1px solid var(--border);max-height:220px}
 }
+
+/* ---- direct messages + online ---- */
+#dmList:empty::before{content:"click a name to start one";display:block;padding:4px 10px;font-size:12px;color:var(--muted)}
+.member.clickable{cursor:pointer}
+.member.clickable:hover .member-name{color:var(--accent)}
+.online-header{margin-top:18px}
+#onlineList:empty::before{content:"nobody else is online";display:block;padding:4px 6px;font-size:12px;color:var(--muted)}

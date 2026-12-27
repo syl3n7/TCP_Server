@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -229,6 +229,8 @@ static partial class TCPServer
 
             clientInfo.CurrentRoom.BroadcastMessage("Server", $"{username} has joined the room.");
             SendJson(ws, new Evt { T = "joined", Room = clientInfo.CurrentRoom.Name, Ts = DateTime.UtcNow.ToString("o") });
+            SendOnline(ws);
+            BroadcastPresence(clientInfo.Username, true);
 
             // Main message loop
             while (true)
@@ -261,11 +263,15 @@ static partial class TCPServer
                     continue;
                 }
 
-                Console.WriteLine($"Received from {username} in room '{activeRoom.Name}': {message}");
+                // DMs are private: keep their text out of the console and the chat log.
+                bool isDm = message.StartsWith("/dm ", StringComparison.OrdinalIgnoreCase);
+                Console.WriteLine(isDm
+                    ? $"Received DM from {username}"
+                    : $"Received from {username} in room '{activeRoom.Name}': {message}");
 
                 if (!PassesRateLimit(clientInfo, activeRoom, ws)) continue;
 
-                LogMessage(clientInfo.Username, activeRoom.Name, message);
+                if (!isDm) LogMessage(clientInfo.Username, activeRoom.Name, message);
 
                 if (message.StartsWith("/"))
                 {
@@ -360,6 +366,8 @@ static partial class TCPServer
 
                         case "/users": ListUsers(ws, username == "admin"); break;
 
+                        case "/who": SendOnline(ws); break;
+
                         case "/kick":
                             if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
                             if (string.IsNullOrWhiteSpace(parameter)) { SendSys(ws, "Usage: /kick username"); break; }
@@ -430,6 +438,7 @@ static partial class TCPServer
                 }
             }
 
+            if (clientInfo != null) BroadcastPresence(clientInfo.Username, false);
             lock (clientLock) { clients.Remove(tcpClient); }
             // Only log disconnects for real WebSocket clients (not health-check GETs)
             if (ws != null)

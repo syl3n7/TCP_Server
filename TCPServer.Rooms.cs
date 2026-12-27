@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Security;
@@ -169,38 +169,70 @@ static partial class TCPServer
 
         SendSys(ws, userList.ToString());
     }
+    // ---- who is online (every authenticated client is in at least one room) ----
+    static List<ClientInfo> AllClients()
+    {
+        lock (roomsLock) { return chatRooms.Values.SelectMany(r => r.Clients).Distinct().ToList(); }
+    }
+
+    static bool IsHiddenSynth(string user) => synthTestRunning && user.StartsWith("synth_");
+
+    static string[] OnlineUsers() =>
+        AllClients().Select(c => c.Username).Where(u => !IsHiddenSynth(u))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(u => u, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+
+    internal static void SendOnline(WebSocket ws) =>
+        SendJson(ws, new { t = "online", users = OnlineUsers() });
+
+    // Tell everyone else that a user came or went. Several sessions of one user count as one.
+    static void BroadcastPresence(string user, bool online)
+    {
+        if (IsHiddenSynth(user)) return;
+        var all = AllClients();
+        int sessions = all.Count(c => c.Username.Equals(user, StringComparison.OrdinalIgnoreCase));
+        if (online ? sessions > 1 : sessions > 0) return;   // still online elsewhere / already announced
+
+        foreach (var c in all)
+        {
+            if (c.MuteBroadcast || c.Username.Equals(user, StringComparison.OrdinalIgnoreCase)) continue;
+            try { SendJson(c.Ws, new { t = "presence", user, online }); } catch { }
+        }
+    }
+
+    // One "dm" event, delivered to the recipient AND echoed to the sender. The browser works out
+    // which tab it belongs to: peer = (from is me) ? to : from.
     static void SendDirectMessage(string targetUsername, string message, ClientInfo sender, WebSocket ws)
     {
-        ClientInfo? recipient = null;
-
-        // Find the recipient across all rooms
-        lock (roomsLock)
+        if (targetUsername.Equals(sender.Username, StringComparison.OrdinalIgnoreCase))
         {
-            foreach (var room in chatRooms.Values)
-            {
-                recipient = room.Clients.FirstOrDefault(c => c.Username.Equals(targetUsername, StringComparison.OrdinalIgnoreCase));
-                if (recipient != null) break;
-            }
-        }
-
-        if (recipient == null)
-        {
-            SendSys(ws, $"User '{targetUsername}' not found or not connected.");
+            SendJson(ws, new Evt { T = "err", To = targetUsername, Body = "You can't send a DM to yourself." });
             return;
         }
 
-        // Send message to recipient
+        ClientInfo? recipient = AllClients().FirstOrDefault(c =>
+            c.Username.Equals(targetUsername, StringComparison.OrdinalIgnoreCase));
+
+        if (recipient == null)
+        {
+            SendJson(ws, new Evt { T = "err", To = targetUsername, Body = $"{targetUsername} is not online." });
+            return;
+        }
+
+        var evt = new Evt
+        {
+            T = "dm", From = sender.Username, To = recipient.Username,
+            Body = message, Ts = DateTime.UtcNow.ToString("o")
+        };
         try
         {
-            TCPServer.SendSys(recipient.Ws, $"[DM from {sender.Username}]: {message}");
-
-            // Confirmation to sender
-            SendSys(ws, $"[DM to {targetUsername}]: {message}");
-            Console.WriteLine($"DM from {sender.Username} to {targetUsername}");
+            SendJson(recipient.Ws, evt);
+            SendJson(ws, evt);
         }
         catch (Exception ex)
         {
-            SendSys(ws, $"Failed to send message to {targetUsername}: {ex.Message}");
+            SendJson(ws, new Evt { T = "err", To = recipient.Username, Body = $"Failed to deliver: {ex.Message}" });
         }
     }
 }

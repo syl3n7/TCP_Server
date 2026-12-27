@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -21,6 +21,7 @@ static partial class TCPServer
         help.AppendLine("/list-rooms - List all available chat rooms");
         help.AppendLine("/dm [username] [message] - Send a direct message to a user");
         help.AppendLine("/users - List users in your current room");
+        help.AppendLine("/who - List everyone who is online");
 
         if (isAdmin)
         {

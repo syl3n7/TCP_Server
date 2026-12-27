@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Net.WebSockets;
 using System.Threading;
 
@@ -67,13 +67,12 @@ class SyntheticClient
 
                 if (!AuthComplete)
                 {
-                    if (msg.StartsWith("Registration successful") ||
-                        msg.StartsWith("Login successful"))
+                    if (msg.StartsWith("{\"t\":\"ok\""))
                     {
                         AuthComplete = true;
                         continue;
                     }
-                    if (msg.StartsWith("Registration failed"))
+                    if (msg.StartsWith("{\"t\":\"err\""))
                     {
                         Errors++;
                         SendJson(new { t = "login", user = Name, pass = password });
@@ -82,7 +81,7 @@ class SyntheticClient
                     continue;
                 }
 
-                if (msg.StartsWith("[") && !msg.Contains("] Server:") && msg.Contains(": "))
+                if (msg.StartsWith("{\"t\":\"msg\""))      // chat only (sys/joined/presence/typing are not counted)
                 {
                     Interlocked.Increment(ref ReceivedCount);
                 }
@@ -95,7 +94,7 @@ class SyntheticClient
     public void Send(string msg)
     {
         if (!Connected) return;
-        try { TCPServer.SendResponse(Ws, msg); }
+        try { TCPServer.SendJson(Ws, new { t = "msg", body = msg }); }   // commands travel in the JSON envelope
         catch { Errors++; Connected = false; }
     }
 

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -43,6 +43,7 @@ static partial class TCPServer
                 case "register": return $"/register {Get("user")}:{Get("pass")}";
                 case "resume": return $"/resume {Get("token")}";
                 case "logout": return "/logout";
+                case "who":    return "/who";
                 case "msg":
                     string rm = Get("room");
                     if (rm.Length > 0) room = rm;

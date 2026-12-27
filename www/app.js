@@ -6,6 +6,7 @@ const MAX_LINES = 2000;
 const SESSION_KEY = 'tcpchat_session';
 
 const tabsEl        = document.getElementById('tabs');
+const dmListEl      = document.getElementById('dmList');
 const logsEl        = document.getElementById('logs');
 const dot           = document.getElementById('dot');
 const statusText    = document.getElementById('statusText');
@@ -169,6 +170,11 @@ function renderMemberList() {
     nm.className = 'member-name';
     nm.textContent = user;
     div.append(av, nm);
+    if (user !== currentUser) {
+      div.classList.add('clickable');
+      div.title = 'Send ' + user + ' a direct message';
+      div.addEventListener('click', () => openDm(user));
+    }
     el.appendChild(div);
   }
 }
@@ -205,7 +211,7 @@ let activeKey = 'system';
 const roomKey = room => 'room:' + room.toLowerCase();
 const activeTab = () => tabs.get(activeKey);
 
-function makeTab(key, kind, title, room) {
+function makeTab(key, kind, title, room, peer) {
   const tabEl = document.createElement('div');
   tabEl.className = 'tab';
   tabEl.setAttribute('role', 'tab');
@@ -216,20 +222,24 @@ function makeTab(key, kind, title, room) {
   badgeEl.className = 'badge';
   badgeEl.hidden = true;
   tabEl.append(label, badgeEl);
-  if (kind === 'room') {
+  if (kind === 'room' || kind === 'dm') {
     const x = document.createElement('span');
     x.className = 'x';
     x.textContent = '×';
-    x.title = 'Leave channel';
-    x.addEventListener('click', e => { e.stopPropagation(); sendJson({ t: 'leave', room }); });
+    x.title = kind === 'room' ? 'Leave channel' : 'Close conversation';
+    x.addEventListener('click', e => {
+      e.stopPropagation();
+      if (kind === 'room') sendJson({ t: 'leave', room });
+      else removeDmTab(key);                       // DMs are not stored on the server: just close the tab
+    });
     tabEl.append(x);
   }
   const logEl = document.createElement('div');
   logEl.className = 'tablog';
-  const tab = { key, kind, room, title, tabEl, badgeEl, logEl, unread: 0 };
+  const tab = { key, kind, room, peer, title, tabEl, badgeEl, logEl, unread: 0 };
   tabEl.addEventListener('click', () => activate(key));
   tabEl.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') activate(key); });
-  tabsEl.append(tabEl);
+  (kind === 'dm' ? dmListEl : tabsEl).append(tabEl);
   logsEl.append(logEl);
   tabs.set(key, tab);
   return tab;
@@ -256,6 +266,23 @@ function activate(key) {
   const msgEl = document.getElementById('msg');
   if (msgEl && !appScreen.hidden) msgEl.focus();
 }
+const dmKey = user => 'dm:' + user.toLowerCase();
+function dmTab(peer) {
+  return tabs.get(dmKey(peer)) || makeTab(dmKey(peer), 'dm', '@ ' + peer, null, peer);
+}
+function removeDmTab(key) {
+  const tab = tabs.get(key);
+  if (!tab) return;
+  const wasActive = activeKey === key;
+  tab.tabEl.remove();
+  tab.logEl.remove();
+  tabs.delete(key);
+  if (wasActive) {
+    const next = [...tabs.values()].filter(t => t.kind === 'room').pop() || tabs.get('system');
+    activate(next.key);
+  }
+}
+
 function removeRoomTab(room) {
   const tab = tabs.get(roomKey(room));
   if (!tab) return;
@@ -275,6 +302,8 @@ function resetTabs() {
   tabs.clear();
   membersByRoom.clear();
   usersFetched.clear();
+  onlineUsers.clear();
+  renderOnline();
   makeTab('system', 'system', 'system');
   activeKey = 'system';
 }
@@ -333,13 +362,13 @@ function appendLine(text, cls, tab = activeTab()) {
   div.textContent = text;
   addToLog(div, tab);
 }
-function renderChat(room, who, body, ts) {
-  if (!room) {
+function renderChat(room, who, body, ts, dmTabOverride) {
+  if (!room && !dmTabOverride) {
     const prefix = formatTime(ts) ? `[${formatTime(ts)}] ` : '';
     appendLine(prefix + (who === 'Server' ? body : `${who}: ${body}`), 'sys', activeTab());
     return;
   }
-  const tab = roomTab(room);
+  const tab = dmTabOverride || roomTab(room);
   const timeStr = formatTime(ts);
   if (who === 'Server') {
     const div = document.createElement('div');
@@ -348,8 +377,7 @@ function renderChat(room, who, body, ts) {
     addToLog(div, tab);
     return;
   }
-  clearTyping(room, who);
-  addMember(room, who);
+  if (!dmTabOverride) { clearTyping(room, who); addMember(room, who); }
   const last = tab.logEl.lastElementChild;
   let grouped = false;
   if (last && last.dataset.user === who && last.dataset.ts) {
@@ -392,6 +420,55 @@ function renderChat(room, who, body, ts) {
   addToLog(div, tab);
 }
 
+/* ---------- direct messages + who is online ---------- */
+const onlineUsers = new Map();      // lowercase -> display name
+
+function renderOnline() {
+  const el = document.getElementById('onlineList');
+  const countEl = document.getElementById('onlineCount');
+  if (!el) return;
+  const others = [...onlineUsers.values()]
+    .filter(u => u.toLowerCase() !== currentUser.toLowerCase())
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  if (countEl) countEl.textContent = others.length ? `— ${others.length}` : '';
+  el.innerHTML = '';
+  for (const user of others) {
+    const div = document.createElement('div');
+    div.className = 'member clickable';
+    div.title = 'Send ' + user + ' a direct message';
+    const av = document.createElement('div');
+    av.className = 'member-avatar';
+    av.style.background = userColor(user);
+    av.textContent = (user[0] || '?').toUpperCase();
+    const nm = document.createElement('span');
+    nm.className = 'member-name';
+    nm.textContent = user;
+    div.append(av, nm);
+    div.addEventListener('click', () => openDm(user));
+    el.appendChild(div);
+  }
+}
+
+function setOnline(users) {
+  onlineUsers.clear();
+  for (const u of users || []) onlineUsers.set(u.toLowerCase(), u);
+  renderOnline();
+}
+
+function onPresence(m) {
+  if (m.online) onlineUsers.set(m.user.toLowerCase(), m.user); else onlineUsers.delete(m.user.toLowerCase());
+  renderOnline();
+  const tab = tabs.get(dmKey(m.user));
+  if (tab) appendLine(m.user + (m.online ? ' came online' : ' went offline'), 'sys', tab);
+}
+
+function openDm(user) { activate(dmTab(user).key); }
+
+function renderDm(m) {
+  const mine = m.from.toLowerCase() === currentUser.toLowerCase();
+  renderChat(null, m.from, m.body, m.ts, dmTab(mine ? m.to : m.from));
+}
+
 function renderJson(m) {
   const body = m.body || '';
   switch (m.t) {
@@ -420,6 +497,9 @@ function renderJson(m) {
       const prefix = m.ts ? `[${formatTime(m.ts)}] ` : '';
       return appendLine(prefix + body, 'sys', activeTab());
     }
+    case 'dm':       return renderDm(m);
+    case 'online':   return setOnline(m.users);
+    case 'presence': return onPresence(m);
     case 'typing': return setTyping(m.room, m.from);
     case 'ok': {
       const what = m.body || '';
@@ -447,7 +527,7 @@ function renderJson(m) {
         return;
       }
       if (!isAuthed) { onAuthError(body); return; }
-      const tab = m.room && tabs.get(roomKey(m.room));
+      const tab = (m.room && tabs.get(roomKey(m.room))) || (m.to && tabs.get(dmKey(m.to)));
       return appendLine('* ' + (body || 'error'), 'err', tab || activeTab());
     }
     default: return appendLine(JSON.stringify(m), 'sys');
@@ -541,16 +621,23 @@ function sendJson(obj) {
 function sendCommand(body) {
   if (!ws || ws.readyState !== WebSocket.OPEN) return appendLine('* not connected', 'err');
   const tab = activeTab();
-  if (!tab || tab.kind !== 'room') return appendLine('* open a channel first', 'err');
-  sendJson({ t: 'msg', room: tab.room, body });
+  // commands work from any tab; without a room the server uses your active channel
+  sendJson({ t: 'msg', room: tab && tab.kind === 'room' ? tab.room : undefined, body });
 }
 function sendMsg() {
   const inp = document.getElementById('msg');
   const t = inp.value.trim();
   if (!t) return;
   const tab = activeTab();
-  if (!tab || tab.kind !== 'room') return appendLine('* open a channel first', 'err');
-  sendJson({ t: 'msg', room: tab.room, body: t });
+  if (t.startsWith('/')) {
+    sendJson({ t: 'msg', room: tab && tab.kind === 'room' ? tab.room : undefined, body: t });
+  } else if (tab && tab.kind === 'dm') {
+    sendJson({ t: 'dm', to: tab.peer, body: t });
+  } else if (tab && tab.kind === 'room') {
+    sendJson({ t: 'msg', room: tab.room, body: t });
+  } else {
+    return appendLine('* open a channel or a conversation first', 'err');
+  }
   inp.value = '';
   inp.focus();
 }
