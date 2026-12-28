@@ -2,6 +2,7 @@ let ws = null;
 let currentUser = '';
 let isAuthed = false;
 let autoResumeAttempt = false;
+let systemRefreshTimer = null;
 const MAX_LINES = 2000;
 const SESSION_KEY = 'tcpchat_session';
 
@@ -59,6 +60,7 @@ const COMMANDS = [
   { cmd: '/delete-room', desc: 'Delete a room', admin: true, args: '<room>' },
   { cmd: '/broadcast', desc: 'Broadcast to all', admin: true, args: '<msg>' },
   { cmd: '/synth-test', desc: 'Run synthetic load test', admin: true, args: '[clients] [rooms] [msgs]' },
+  { cmd: '/system',        desc: 'Show system dashboard',     admin: true, noArg: true },
 ];
 
 let suggestIndex = 0;
@@ -390,6 +392,15 @@ function activate(key) {
   lastTypingSent = 0;
   updateTypingDisplay();
   renderMemberList();
+  document.body.dataset.activeTab = key;
+
+  if (key === 'system') {
+    sendJson({ t: 'msg', body: '/system' });
+    startSystemRefresh();
+  } else {
+    stopSystemRefresh();
+  }
+
   const msgEl = document.getElementById('msg');
   if (msgEl && !appScreen.hidden) msgEl.focus();
 }
@@ -432,6 +443,7 @@ function removeRoomTab(room) {
     activate(next.key);
   }
 }
+
 function resetTabs() {
   for (const t of tabs.values()) { t.tabEl.remove(); t.logEl.remove(); }
   tabs.clear();
@@ -439,8 +451,8 @@ function resetTabs() {
   usersFetched.clear();
   onlineUsers.clear();
   renderOnline();
-  makeTab('system', 'system', 'system');
-  activeKey = 'system';
+  stopSystemRefresh();
+  activeKey = '';
 }
 
 /* ---------- batching ---------- */
@@ -702,6 +714,141 @@ function renderDm(m) {
   renderChat(null, m.from, m.body, m.ts, dmTab(mine ? m.to : m.from), m.id);
 }
 
+/* ---------- system dashboard ---------- */
+function formatUptime(seconds) {
+  if (!seconds || seconds < 0) return '-';
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = Math.floor(seconds % 60);
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function startSystemRefresh() {
+  stopSystemRefresh();
+  systemRefreshTimer = setInterval(() => {
+    if (activeKey === 'system') {
+      sendJson({ t: 'msg', body: '/system' });
+    }
+  }, 30000);
+}
+
+function stopSystemRefresh() {
+  if (systemRefreshTimer) {
+    clearInterval(systemRefreshTimer);
+    systemRefreshTimer = null;
+  }
+}
+
+function renderSystemInfo(m) {
+  const tab = tabs.get('system');
+  if (!tab) return;
+
+  const escHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const sv = m.server || {};
+  const cn = m.connections || {};
+  const st = m.storage || {};
+  const clients = cn.clients || [];
+  const rooms = m.rooms || [];
+  const topConvs = m.topConversations || [];
+  const topEmojis = m.topReactions || [];
+
+  const html = `
+    <div class="sys-top">
+      <div class="sys-title">⚙ System Dashboard</div>
+      <div class="sys-actions">
+        <span class="sys-ts">${new Date(m.ts).toLocaleTimeString()}</span>
+        <button class="sys-refresh" onclick="sendJson({t:'msg',body:'/system'})">Refresh</button>
+      </div>
+    </div>
+
+    <div class="sys-grid">
+      <div class="sys-card">
+        <div class="sys-card-title">Server</div>
+        <div class="sys-row"><span>Uptime</span><b>${formatUptime(sv.uptimeSeconds)}</b></div>
+        <div class="sys-row"><span>Memory</span><b>${sv.memoryMB} MB</b></div>
+        <div class="sys-row"><span>Port</span><b>${escHtml(sv.port)}</b></div>
+        <div class="sys-row"><span>Synth test</span><b class="${sv.synthTestRunning ? 'sys-bad' : 'sys-ok'}">${sv.synthTestRunning ? 'RUNNING' : 'idle'}</b></div>
+      </div>
+
+      <div class="sys-card">
+        <div class="sys-card-title">Connections</div>
+        <div class="sys-row"><span>Active clients</span><b>${cn.activeClients}</b></div>
+        <div class="sys-row"><span>Distinct users</span><b>${cn.distinctUsers}</b></div>
+        <div class="sys-row"><span>Sessions</span><b>${st.sessions}</b></div>
+      </div>
+
+      <div class="sys-card">
+        <div class="sys-card-title">Storage</div>
+        <div class="sys-row"><span>Messages</span><b>${st.messages}</b></div>
+        <div class="sys-row"><span>Reactions</span><b>${st.reactions}</b></div>
+        <div class="sys-row"><span>Rooms</span><b>${rooms.length}</b></div>
+      </div>
+    </div>
+
+    <div class="sys-section">
+      <div class="sys-section-title">Connected clients (${clients.length})</div>
+      <table class="sys-table">
+        <thead><tr><th>User</th><th>IP</th><th>Room</th><th>Rooms</th></tr></thead>
+        <tbody>
+          ${clients.map(c => `<tr>
+            <td class="sys-user">${escHtml(c.username)}</td>
+            <td class="sys-mono">${escHtml(c.ip)}</td>
+            <td>${escHtml(c.currentRoom)}</td>
+            <td>${c.roomCount}</td>
+          </tr>`).join('') || '<tr><td colspan="4" class="sys-empty">no clients</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="sys-section">
+      <div class="sys-section-title">Rooms (${rooms.length})</div>
+      <table class="sys-table">
+        <thead><tr><th>Room</th><th>Members</th></tr></thead>
+        <tbody>
+          ${rooms.map(r => `<tr>
+            <td class="sys-user">${escHtml(r.name)}</td>
+            <td>${r.clients}</td>
+          </tr>`).join('') || '<tr><td colspan="2" class="sys-empty">no rooms</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="sys-section">
+      <div class="sys-section-title">Top conversations</div>
+      <table class="sys-table">
+        <thead><tr><th>Conversation</th><th>Messages</th></tr></thead>
+        <tbody>
+          ${topConvs.map(c => `<tr>
+            <td class="sys-mono">${escHtml(c.conv)}</td>
+            <td>${c.count}</td>
+          </tr>`).join('') || '<tr><td colspan="2" class="sys-empty">no messages yet</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="sys-section">
+      <div class="sys-section-title">Top reactions</div>
+      <table class="sys-table">
+        <thead><tr><th>Emoji</th><th>Count</th></tr></thead>
+        <tbody>
+          ${topEmojis.map(e => `<tr>
+            <td class="sys-emoji">${escHtml(e.emoji)}</td>
+            <td>${e.count}</td>
+          </tr>`).join('') || '<tr><td colspan="2" class="sys-empty">no reactions yet</td></tr>'}
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  tab.logEl.innerHTML = html;
+  tab.logEl.classList.add('sys-dashboard-wrap');
+}
+
 function onReaction(m) {
   toggleReactionLocal(m.id, m.from, m.emoji, m.added);
   const msgEl = document.querySelector(`.line.msg[data-id="${m.id}"]`);
@@ -716,8 +863,12 @@ function renderJson(m) {
   switch (m.t) {
     case 'joined': {
       if (!isAuthed) onAuthSuccess(m.user);
+      const isFirst = !tabs.has(roomKey(m.room));
       const tab = roomTab(m.room);
       activate(tab.key);
+      if (isFirst && currentUser === 'admin' && !tabs.has('system')) {
+        makeTab('system', 'system', '⚙ System', null);
+      }
       const key = roomKey(m.room);
       if (!usersFetched.has(key)) {
         usersFetched.add(key);
@@ -758,6 +909,7 @@ function renderJson(m) {
     case 'online': return setOnline(m.users);
     case 'presence': return onPresence(m);
     case 'typing': return setTyping(m.room, m.from);
+    case 'sysinfo': return renderSystemInfo(m);
     case 'ok': {
       const what = m.body || '';
       if (what === 'login' || what === 'register') {
@@ -876,6 +1028,7 @@ function connect(mode, opts = {}) {
     setStatus(false);
     isAuthed = false;
     ws = null;
+    stopSystemRefresh();
     if (autoResumeAttempt) {
       clearSession();
       autoResumeAttempt = false;
@@ -924,6 +1077,7 @@ function submitPasswordChange() {
 
 function logout() {
   clearSession();
+  stopSystemRefresh();
   const pop = document.getElementById('accountPopover');
   if (pop) pop.hidden = true;
   if (ws && ws.readyState === WebSocket.OPEN) {

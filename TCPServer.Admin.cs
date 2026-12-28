@@ -5,9 +5,104 @@ using System.Linq;
 using System.Net.Security;
 using System.Text;
 using System.Net.WebSockets;
+using MySqlConnector;
 
 static partial class TCPServer
 {
+    static void SendSystemInfo(WebSocket ws)
+    {
+        var now = DateTime.UtcNow;
+        var proc = Process.GetCurrentProcess();
+        long uptimeSec = (long)(DateTime.Now - proc.StartTime).TotalSeconds;
+        long memMB = proc.WorkingSet64 / (1024 * 1024);
+
+        var allClients = AllClients();
+        var distinctUsers = allClients
+            .Select(c => c.Username)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var clientList = allClients.Select(c => new
+        {
+            username = c.Username,
+            ip = c.Ip,
+            currentRoom = c.CurrentRoom?.Name ?? "-",
+            roomCount = c.RoomNames().Count
+        }).ToList();
+
+        var roomList = chatRooms.Values.Select(r => new
+        {
+            name = r.Name,
+            clients = r.Clients.Count
+        }).OrderBy(r => r.name).ToList();
+
+        long totalSessions = 0, totalMessages = 0, totalReactions = 0;
+        var topConvs = new List<object>();
+        var topEmojis = new List<object>();
+
+        try
+        {
+            using var conn = new MySqlConnection(connectionString);
+            conn.Open();
+
+            using (var cmd = new MySqlCommand("SELECT COUNT(*) FROM sessions", conn))
+                totalSessions = Convert.ToInt64(cmd.ExecuteScalar());
+            using (var cmd = new MySqlCommand("SELECT COUNT(*) FROM messages", conn))
+                totalMessages = Convert.ToInt64(cmd.ExecuteScalar());
+            using (var cmd = new MySqlCommand("SELECT COUNT(*) FROM reactions", conn))
+                totalReactions = Convert.ToInt64(cmd.ExecuteScalar());
+
+            using (var cmd = new MySqlCommand(
+                "SELECT conv, COUNT(*) AS c FROM messages GROUP BY conv ORDER BY c DESC LIMIT 15", conn))
+            using (var r = cmd.ExecuteReader())
+            {
+                while (r.Read())
+                    topConvs.Add(new { conv = r.GetString("conv"), count = r.GetInt64("c") });
+            }
+
+            using (var cmd = new MySqlCommand(
+                "SELECT emoji, COUNT(*) AS c FROM reactions GROUP BY emoji ORDER BY c DESC", conn))
+            using (var r = cmd.ExecuteReader())
+            {
+                while (r.Read())
+                    topEmojis.Add(new { emoji = r.GetString("emoji"), count = r.GetInt64("c") });
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"SendSystemInfo error: {ex.Message}");
+        }
+
+        string portStr = Environment.GetEnvironmentVariable("TCP_PORT") ?? "8443";
+
+        SendJson(ws, new
+        {
+            t = "sysinfo",
+            server = new
+            {
+                uptimeSeconds = uptimeSec,
+                memoryMB = memMB,
+                port = portStr,
+                synthTestRunning = synthTestRunning
+            },
+            connections = new
+            {
+                activeClients = allClients.Count,
+                distinctUsers = distinctUsers.Count,
+                clients = clientList
+            },
+            rooms = roomList,
+            storage = new
+            {
+                sessions = totalSessions,
+                messages = totalMessages,
+                reactions = totalReactions
+            },
+            topConversations = topConvs,
+            topReactions = topEmojis,
+            ts = now.ToString("o")
+        });
+    }
     static void SendHelpMessage(WebSocket ws, bool isAdmin)
     {
         StringBuilder help = new StringBuilder();
@@ -29,7 +124,7 @@ static partial class TCPServer
             help.AppendLine("/kick [username] - Kick a user from the server");
             help.AppendLine("/delete-room [roomName] - Delete a chat room");
             help.AppendLine("/broadcast [message] - Broadcast message to all users");
-            help.AppendLine("/server-status - Show server statistics");
+            help.AppendLine("/system - Show full system dashboard");
             help.AppendLine("/ban [username] [minutes] - Ban a user for a specified number of minutes");
             help.AppendLine("/synth-test [clients] [rooms_csv] [msgs] - Synthetic load test");
             help.AppendLine("  e.g. /synth-test 128 1,2,4,8 5 - 128 clients, 4 phases, 5 msgs each");

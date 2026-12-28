@@ -934,3 +934,164 @@ main {
 .reaction-picker button:hover {
   background: rgba(255, 255, 255, .1);
 }
+
+/* ---------- hide composer on system tab ---------- */
+body[data-active-tab="system"] .composer-area {
+  display: none;
+}
+
+/* ---------- system dashboard ---------- */
+.sys-dashboard-wrap {
+  padding: 0 !important;
+  font-family: var(--sans);
+}
+
+.sys-dashboard-wrap>* {
+  padding: 0 22px;
+}
+
+.sys-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sys-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.sys-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.sys-refresh {
+  padding: 4px 10px;
+  font-size: 11px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.sys-refresh:hover {
+  border-color: var(--accent);
+}
+
+.sys-ts {
+  font-family: var(--mono);
+}
+
+.sys-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  padding: 18px 22px;
+}
+
+.sys-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+}
+
+.sys-card-title {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .1em;
+  color: var(--muted);
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.sys-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 4px 0;
+  font-size: 13px;
+}
+
+.sys-row span {
+  color: var(--muted);
+}
+
+.sys-row b {
+  font-weight: 600;
+}
+
+.sys-ok {
+  color: var(--ok);
+}
+
+.sys-bad {
+  color: var(--warn);
+}
+
+.sys-section {
+  padding: 8px 22px 18px;
+}
+
+.sys-section-title {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .1em;
+  color: var(--muted);
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.sys-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.sys-table thead th {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+}
+
+.sys-table tbody td {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, .04);
+}
+
+.sys-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.sys-user {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sys-mono {
+  font-family: var(--mono);
+  color: var(--muted);
+}
+
+.sys-emoji {
+  font-size: 16px;
+}
+
+.sys-empty {
+  color: var(--muted);
+  font-style: italic;
+  text-align: center;
+  padding: 12px;
+}

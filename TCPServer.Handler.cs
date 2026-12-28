@@ -362,6 +362,11 @@ static partial class TCPServer
                             else SendSys(ws, "Usage: /history <conv>");
                             break;
 
+                        case "/system":
+                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
+                            SendSystemInfo(ws);
+                            break;
+
                         case "/dm":
                             if (string.IsNullOrWhiteSpace(parameter)) { SendSys(ws, "Usage: /dm username message"); break; }
                             string[] dmParts = parameter.Split(' ', 2);
