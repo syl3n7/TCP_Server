@@ -11,13 +11,13 @@ static partial class TCPServer
         if (synthTestRunning && ci.Username.StartsWith("synth_")) return true;
         var now = DateTime.UtcNow;
         if ((now - ci.LastMessageTime).TotalSeconds > 60) { ci.LastMessageTime = now; ci.MessageCount = 0; }
-        if (++ci.MessageCount > LIMIT_CLIENT) { SendResponse(ws, "Rate limit: slow_down_global"); return false; }
+        if (++ci.MessageCount > LIMIT_CLIENT) { SendErr(ws, "Rate limit: slow_down_global"); return false; }
         ci.RoomRate.TryGetValue(room.Name, out var rr);
         if ((now - rr.start).TotalSeconds > 60) rr = (now, 0);
         rr.count++;
         ci.RoomRate[room.Name] = rr;
-        if (rr.count > LIMIT_CLIENT_ROOM) { SendResponse(ws, $"Rate limit: slow_down_room {room.Name}"); return false; }
-        if (!room.TryRoomRateLimit(LIMIT_ROOM)) { SendResponse(ws, $"Rate limit: room_busy {room.Name}"); return false; }
+        if (rr.count > LIMIT_CLIENT_ROOM) { SendErr(ws, $"Rate limit: slow_down_room {room.Name}"); return false; }
+        if (!room.TryRoomRateLimit(LIMIT_ROOM)) { SendErr(ws, $"Rate limit: room_busy {room.Name}"); return false; }
         return true;
     }
 }
