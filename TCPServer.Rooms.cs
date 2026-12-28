@@ -201,8 +201,8 @@ static partial class TCPServer
         }
     }
 
-    // One "dm" event, delivered to the recipient AND echoed to the sender. The browser works out
-    // which tab it belongs to: peer = (from is me) ? to : from.
+    // One "dm" event, delivered to EVERY session of the recipient AND echoed to the sender.
+    // The browser works out which tab it belongs to: peer = (from is me) ? to : from.
     static void SendDirectMessage(string targetUsername, string message, ClientInfo sender, WebSocket ws)
     {
         if (targetUsername.Equals(sender.Username, StringComparison.OrdinalIgnoreCase))
@@ -211,10 +211,11 @@ static partial class TCPServer
             return;
         }
 
-        ClientInfo? recipient = AllClients().FirstOrDefault(c =>
-            c.Username.Equals(targetUsername, StringComparison.OrdinalIgnoreCase));
+        var recipients = AllClients()
+            .Where(c => c.Username.Equals(targetUsername, StringComparison.OrdinalIgnoreCase))
+            .ToList();
 
-        if (recipient == null)
+        if (recipients.Count == 0)
         {
             SendJson(ws, new Evt { T = "err", To = targetUsername, Body = $"{targetUsername} is not online." });
             return;
@@ -222,17 +223,17 @@ static partial class TCPServer
 
         var evt = new Evt
         {
-            T = "dm", From = sender.Username, To = recipient.Username,
+            T = "dm", From = sender.Username, To = recipients[0].Username,
             Body = message, Ts = DateTime.UtcNow.ToString("o")
         };
         try
         {
-            SendJson(recipient.Ws, evt);
+            foreach (var r in recipients) SendJson(r.Ws, evt);
             SendJson(ws, evt);
         }
         catch (Exception ex)
         {
-            SendJson(ws, new Evt { T = "err", To = recipient.Username, Body = $"Failed to deliver: {ex.Message}" });
+            SendJson(ws, new Evt { T = "err", To = recipients[0].Username, Body = $"Failed to deliver: {ex.Message}" });
         }
     }
 }
