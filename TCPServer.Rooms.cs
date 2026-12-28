@@ -184,20 +184,35 @@ static partial class TCPServer
                     .ToArray();
 
     internal static void SendOnline(WebSocket ws) =>
-        SendJson(ws, new { t = "online", users = OnlineUsers() });
+    SendJson(ws, new { t = "online", users = OnlineUsers() });
+
+    static readonly object presenceLock = new object();
+    static readonly HashSet<string> presenceOnline = new(StringComparer.OrdinalIgnoreCase);
 
     // Tell everyone else that a user came or went. Several sessions of one user count as one.
+    // presenceOnline tracks whether peers have been told "user is online" — one source of truth
+    // for both directions, so concurrent connect/disconnect can't miss or duplicate a broadcast.
     static void BroadcastPresence(string user, bool online)
     {
         if (IsHiddenSynth(user)) return;
-        var all = AllClients();
-        int sessions = all.Count(c => c.Username.Equals(user, StringComparison.OrdinalIgnoreCase));
-        if (online ? sessions > 1 : sessions > 0) return;   // still online elsewhere / already announced
-
-        foreach (var c in all)
+        lock (presenceLock)
         {
-            if (c.MuteBroadcast || c.Username.Equals(user, StringComparison.OrdinalIgnoreCase)) continue;
-            try { SendJson(c.Ws, new { t = "presence", user, online }); } catch { }
+            if (online)
+            {
+                if (!presenceOnline.Add(user)) return;   // already announced online, nothing to do
+            }
+            else
+            {
+                // Only announce offline if no other session remains AND we'd previously announced online.
+                if (AllClients().Any(c => c.Username.Equals(user, StringComparison.OrdinalIgnoreCase))) return;
+                if (!presenceOnline.Remove(user)) return;   // wasn't announced (or already handled)
+            }
+
+            foreach (var c in AllClients())
+            {
+                if (c.MuteBroadcast || c.Username.Equals(user, StringComparison.OrdinalIgnoreCase)) continue;
+                try { SendJson(c.Ws, new { t = "presence", user, online }); } catch { }
+            }
         }
     }
 
