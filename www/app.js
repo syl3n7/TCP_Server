@@ -825,9 +825,12 @@ function renderLine(raw) {
   if (!raw.trim()) return;
   if (raw.startsWith('{')) {
     let m = null;
-    try { m = JSON.parse(raw); } catch { }
+    try { m = JSON.parse(raw); } catch {}
     if (m) return renderJson(m);
   }
+  // Safety net: non-JSON line from server — visible sys + console warning
+  console.warn('non-JSON line from server:', raw.slice(0, 100));
+  appendLine(raw, 'sys', activeTab());
 }
 
 /* ---------- connection ---------- */
