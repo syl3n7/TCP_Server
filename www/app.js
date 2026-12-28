@@ -211,7 +211,8 @@ let activeKey = 'system';
 const roomKey = room => 'room:' + room.toLowerCase();
 const activeTab = () => tabs.get(activeKey);
 
-function makeTab(key, kind, title, room, peer) {
+function makeTab(key, kind, title, room, peer) 
+{
   const tabEl = document.createElement('div');
   tabEl.className = 'tab';
   tabEl.setAttribute('role', 'tab');

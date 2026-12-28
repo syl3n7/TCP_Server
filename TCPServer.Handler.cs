@@ -271,7 +271,8 @@ static partial class TCPServer
 
                 if (!PassesRateLimit(clientInfo, activeRoom, ws)) continue;
 
-                if (!isDm) LogMessage(clientInfo.Username, activeRoom.Name, message);
+                //no more txt logs.
+                //if (!isDm) LogMessage(clientInfo.Username, activeRoom.Name, message);
 
                 if (message.StartsWith("/"))
                 {
@@ -356,6 +357,11 @@ static partial class TCPServer
 
                         case "/list-rooms": ListRooms(ws); break;
 
+                        case "/history":
+                            if (!string.IsNullOrWhiteSpace(parameter)) SendHistory(ws, parameter.Trim(), clientInfo);
+                            else SendSys(ws, "Usage: /history <conv>");
+                            break;
+
                         case "/dm":
                             if (string.IsNullOrWhiteSpace(parameter)) { SendSys(ws, "Usage: /dm username message"); break; }
                             string[] dmParts = parameter.Split(' ', 2);
@@ -405,14 +411,15 @@ static partial class TCPServer
                 }
                 else
                 {
-                    activeRoom.BroadcastMessage(clientInfo.Username, message);
+                    long? msgId = activeRoom.BroadcastMessage(clientInfo.Username, message);
                     SendJson(ws, new Evt
                     {
                         T = "msg",
                         Room = activeRoom.Name,
                         From = clientInfo.Username,
                         Body = message,
-                        Ts = DateTime.UtcNow.ToString("o")
+                        Ts = DateTime.UtcNow.ToString("o"),
+                        Id = msgId
                     });
                 }
             }

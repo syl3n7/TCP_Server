@@ -177,6 +177,12 @@ static partial class TCPServer
 
     static bool IsHiddenSynth(string user) => synthTestRunning && user.StartsWith("synth_");
 
+    static string DmConvKey(string a, string b)
+    {
+        string x = a.ToLowerInvariant(), y = b.ToLowerInvariant();
+        return string.Compare(x, y, StringComparison.Ordinal) <= 0 ? $"dm:{x}|{y}" : $"dm:{y}|{x}";
+    }
+
     static string[] OnlineUsers() =>
         AllClients().Select(c => c.Username).Where(u => !IsHiddenSynth(u))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -216,6 +222,30 @@ static partial class TCPServer
         }
     }
 
+    static bool CanAccessConv(string conv, ClientInfo ci)
+    {
+        if (conv.StartsWith("room:", StringComparison.OrdinalIgnoreCase))
+            return ci.RoomNames().Contains(conv[5..].ToLowerInvariant());
+        if (conv.StartsWith("dm:", StringComparison.OrdinalIgnoreCase))
+        {
+            var parts = conv[3..].Split('|');
+            return parts.Length == 2 &&
+                   parts.Contains(ci.Username.ToLowerInvariant(), StringComparer.OrdinalIgnoreCase);
+        }
+        return false;
+    }
+
+    static void SendHistory(WebSocket ws, string conv, ClientInfo ci)
+    {
+        if (!CanAccessConv(conv, ci))
+        {
+            SendErr(ws, "not allowed");
+            return;
+        }
+        var messages = LoadMessages(conv, 50);
+        SendJson(ws, new { t = "history", conv, messages });
+    }
+
     // One "dm" event, delivered to EVERY session of the recipient AND echoed to the sender.
     // The browser works out which tab it belongs to: peer = (from is me) ? to : from.
     static void SendDirectMessage(string targetUsername, string message, ClientInfo sender, WebSocket ws)
@@ -236,10 +266,17 @@ static partial class TCPServer
             return;
         }
 
+        string conv = DmConvKey(sender.Username, recipients[0].Username);
+        long? msgId = SaveMessage(conv, sender.Username, message);
+
         var evt = new Evt
         {
-            T = "dm", From = sender.Username, To = recipients[0].Username,
-            Body = message, Ts = DateTime.UtcNow.ToString("o")
+            T = "dm",
+            From = sender.Username,
+            To = recipients[0].Username,
+            Body = message,
+            Ts = DateTime.UtcNow.ToString("o"),
+            Id = msgId
         };
         try
         {

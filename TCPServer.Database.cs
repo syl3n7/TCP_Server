@@ -185,6 +185,22 @@ static partial class TCPServer
                     command.ExecuteNonQuery();
                 }
 
+                // Create messages table if it doesn't exist
+                string createMessagesSql = @"
+                    CREATE TABLE IF NOT EXISTS messages (
+                        id       BIGINT AUTO_INCREMENT PRIMARY KEY,
+                        conv     VARCHAR(200) NOT NULL,
+                        sender   VARCHAR(50)  NOT NULL,
+                        body     TEXT         NOT NULL,
+                        ts       DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                        INDEX idx_conv_id (conv, id)
+                    )";
+
+                using (var command = new MySqlCommand(createMessagesSql, connection))
+                {
+                    command.ExecuteNonQuery();
+                }
+
                 // Check if admin user exists, if not create it
                 string checkAdminSql = "SELECT COUNT(*) FROM users WHERE username = 'admin'";
                 using (var command = new MySqlCommand(checkAdminSql, connection))
@@ -316,5 +332,59 @@ static partial class TCPServer
             Console.WriteLine($"Database error in RegisterUserToDatabase: {ex.Message}");
             return false;
         }
+    }
+    internal static long? SaveMessage(string conv, string sender, string body)
+    {
+        try
+        {
+            using var connection = new MySqlConnection(connectionString);
+            connection.Open();
+            string sql = @"INSERT INTO messages (conv, sender, body, ts)
+                       VALUES (@conv, @sender, @body, @ts);
+                       SELECT LAST_INSERT_ID();";
+            using var cmd = new MySqlCommand(sql, connection);
+            cmd.Parameters.AddWithValue("@conv", conv);
+            cmd.Parameters.AddWithValue("@sender", sender);
+            cmd.Parameters.AddWithValue("@body", body);
+            cmd.Parameters.AddWithValue("@ts", DateTime.UtcNow);
+            var result = cmd.ExecuteScalar();
+            return result == null ? null : Convert.ToInt64(result);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"SaveMessage error: {ex.Message}");
+            return null;
+        }
+    }
+
+    static List<(long id, string sender, string body, string ts)> LoadMessages(string conv, int limit)
+    {
+        var result = new List<(long, string, string, string)>();
+        try
+        {
+            using var connection = new MySqlConnection(connectionString);
+            connection.Open();
+            string sql = @"SELECT id, sender, body, ts
+                       FROM messages
+                       WHERE conv = @conv
+                       ORDER BY id DESC
+                       LIMIT @limit";
+            using var cmd = new MySqlCommand(sql, connection);
+            cmd.Parameters.AddWithValue("@conv", conv);
+            cmd.Parameters.AddWithValue("@limit", limit);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var dt = reader.GetDateTime("ts");
+                string iso = DateTime.SpecifyKind(dt, DateTimeKind.Utc).ToString("o");
+                result.Add((reader.GetInt64("id"), reader.GetString("sender"), reader.GetString("body"), iso));
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"LoadMessages error: {ex.Message}");
+        }
+        result.Reverse();
+        return result;
     }
 }

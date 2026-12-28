@@ -8,4 +8,5 @@ class Evt
     public string? Ts { get; set; }
     public string? Token { get; set; }
     public string? User { get; set; }
+    public long? Id { get; set; }
 }

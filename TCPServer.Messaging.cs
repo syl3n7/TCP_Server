@@ -51,6 +51,7 @@ static partial class TCPServer
                 case "join":     return $"/join {Get("room")}";
                 case "leave":    return $"/leave {Get("room")}";
                 case "dm":       return $"/dm {Get("to")} {Get("body")}";
+                case "history": return $"/history {Get("conv")}";
                 case "typing":
                     string trm = Get("room");
                     if (trm.Length > 0) room = trm;

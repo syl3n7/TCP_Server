@@ -26,8 +26,14 @@ class ChatRoom
         lock (client.Rooms) client.Rooms.Remove(Name.ToLower());
     }
 
-    public void BroadcastMessage(string sender, string message)
+    public long? BroadcastMessage(string sender, string message)
     {
+        // Only chat content goes to DB; system events (join/leave) are ephemeral
+        long? msgId = null;
+        if (sender != "Server") msgId = TCPServer.SaveMessage("room:" + Name.ToLower(), sender, message);
+        
+        var ts = DateTime.UtcNow.ToString("o");
+        
         foreach (var client in Clients)
         {
             //skip muted clients
@@ -43,7 +49,8 @@ class ChatRoom
                         Room = Name,
                         From = isSys ? null : sender,
                         Body = message,
-                        Ts = DateTime.UtcNow.ToString("o")
+                        Ts = ts,
+                        Id = msgId
                     });
                 }
             }
@@ -52,6 +59,7 @@ class ChatRoom
                 Console.WriteLine($"Error broadcasting to {client.Username}: {ex.Message}");
             }
         }
+        return msgId;
     }
 
     public void BroadcastTyping(string sender)
