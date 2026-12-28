@@ -71,6 +71,7 @@
             <button onclick="sendCommand('/list-rooms')">/list-rooms</button>
             <button onclick="sendCommand('/users')">/users</button>
             <button onclick="sendCommand('/help')">/help</button>
+            <button onclick="openCommandModal()">All commands…</button>
           </div>
         </div>
 
@@ -93,6 +94,7 @@
       <main>
         <div id="logs"></div>
         <div class="composer-area">
+          <div class="composer-suggest" id="composerSuggest" hidden></div>
           <div class="typing-indicator" id="typingIndicator"></div>
           <div class="composer">
             <input id="msg" placeholder="Type a message or command…" autocomplete="off">
@@ -142,6 +144,20 @@
       <div class="login-status" id="pwStatus"></div>
     </div>
   </div>
+
+  <!-- ==================== COMMANDS MODAL ==================== -->
+<div class="login-screen" id="commandModal" hidden>
+  <div class="login-card" style="max-width: 520px;">
+    <div class="login-brand">
+      <span class="login-logo">⌘</span>
+      <h1>Commands</h1>
+    </div>
+    <div id="commandList" class="command-list"></div>
+    <div class="login-actions">
+      <button onclick="closeCommandModal()">Close</button>
+    </div>
+  </div>
+</div>
 
   <script src="/app.js"></script>
 </body>

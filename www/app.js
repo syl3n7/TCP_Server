@@ -41,6 +41,109 @@ function clearSession() {
   try { localStorage.removeItem(SESSION_KEY); } catch { }
 }
 
+/* ---------- command metadata + autocomplete ---------- */
+const COMMANDS = [
+  { cmd: '/help',        desc: 'Show available commands',           noArg: true },
+  { cmd: '/list-rooms',  desc: 'List all rooms',                    noArg: true },
+  { cmd: '/users',       desc: 'List users in current room',        noArg: true },
+  { cmd: '/who',         desc: 'List online users',                 noArg: true },
+  { cmd: '/join',        desc: 'Join a room (keeps others)',        args: '<room>' },
+  { cmd: '/leave',       desc: 'Leave a room',                      args: '<room>' },
+  { cmd: '/create-room', desc: 'Create a new room',                 args: '<room>' },
+  { cmd: '/join-room',   desc: 'Switch to a room (leaves current)', args: '<room>' },
+  { cmd: '/dm',          desc: 'Send a direct message',             args: '<user> <msg>' },
+  // admin-only
+  { cmd: '/server-status', desc: 'Show server stats',       admin: true, noArg: true },
+  { cmd: '/kick',          desc: 'Kick a user',             admin: true, args: '<user>' },
+  { cmd: '/ban',           desc: 'Ban a user',              admin: true, args: '<user> <minutes>' },
+  { cmd: '/delete-room',   desc: 'Delete a room',           admin: true, args: '<room>' },
+  { cmd: '/broadcast',     desc: 'Broadcast to all',        admin: true, args: '<msg>' },
+  { cmd: '/synth-test',    desc: 'Run synthetic load test', admin: true, args: '[clients] [rooms] [msgs]' },
+];
+
+let suggestIndex = 0;
+
+function visibleCommands() {
+  return COMMANDS.filter(c => !c.admin || currentUser === 'admin');
+}
+
+function updateSuggest() {
+  const inp  = document.getElementById('msg');
+  const el   = document.getElementById('composerSuggest');
+  const text = inp.value;
+  if (!text.startsWith('/') || text.includes(' ')) { el.hidden = true; return; }
+  const q = text.toLowerCase();
+  const matches = visibleCommands().filter(c => c.cmd.startsWith(q));
+  if (matches.length === 0) { el.hidden = true; return; }
+  suggestIndex = 0;
+  el.innerHTML = '';
+  matches.forEach((c, i) => {
+    const div = document.createElement('div');
+    div.className = 'suggest-item' + (i === 0 ? ' selected' : '');
+    const cmdEl  = document.createElement('span'); cmdEl.className  = 'suggest-cmd';  cmdEl.textContent  = c.cmd;
+    const descEl = document.createElement('span'); descEl.className = 'suggest-desc'; descEl.textContent = c.desc;
+    div.append(cmdEl);
+    if (c.args) {
+      const argsEl = document.createElement('span'); argsEl.className = 'suggest-args'; argsEl.textContent = c.args;
+      div.append(argsEl);
+    }
+    div.append(descEl);
+    div.addEventListener('mousedown', e => { e.preventDefault(); applySuggest(c); });
+    el.appendChild(div);
+  });
+  el.hidden = false;
+}
+
+function moveSuggest(delta) {
+  const el    = document.getElementById('composerSuggest');
+  const items = el.querySelectorAll('.suggest-item');
+  if (items.length === 0) return;
+  suggestIndex = (suggestIndex + delta + items.length) % items.length;
+  items.forEach((it, i) => it.classList.toggle('selected', i === suggestIndex));
+  items[suggestIndex].scrollIntoView({ block: 'nearest' });
+}
+
+function applySuggest(c) {
+  document.getElementById('composerSuggest').hidden = true;
+  const inp = document.getElementById('msg');
+  inp.value = c.args ? c.cmd + ' ' : c.cmd;
+  inp.focus();
+}
+
+function openCommandModal() {
+  const el = document.getElementById('commandList');
+  el.innerHTML = '';
+  const users  = COMMANDS.filter(c => !c.admin);
+  const admins = COMMANDS.filter(c =>  c.admin && currentUser === 'admin');
+  addCommandGroup(el, 'User Commands', users);
+  if (admins.length) addCommandGroup(el, 'Admin Commands', admins);
+  document.getElementById('commandModal').hidden = false;
+}
+
+function addCommandGroup(parent, title, cmds) {
+  const h = document.createElement('h3');
+  h.textContent = title;
+  parent.appendChild(h);
+  for (const c of cmds) {
+    const row = document.createElement('div');
+    row.className = 'command-row';
+    const cmdEl  = document.createElement('span'); cmdEl.className  = 'cmd';  cmdEl.textContent  = c.cmd;
+    const descEl = document.createElement('span'); descEl.className = 'desc'; descEl.textContent = c.desc;
+    row.append(cmdEl);
+    if (c.args) {
+      const argsEl = document.createElement('span'); argsEl.className = 'args'; argsEl.textContent = c.args;
+      row.append(argsEl);
+    }
+    row.append(descEl);
+    row.addEventListener('click', () => { closeCommandModal(); applySuggest(c); });
+    parent.appendChild(row);
+  }
+}
+
+function closeCommandModal() {
+  document.getElementById('commandModal').hidden = true;
+}
+
 /* ---------- login/app screen toggle ---------- */
 function showLogin(message, isError) {
   loginScreen.hidden = false;
@@ -793,6 +896,7 @@ function createRoom() {
 
 /* ---------- events ---------- */
 document.getElementById('msg').addEventListener('input', () => {
+  updateSuggest();
   const tab = activeTab();
   if (!tab || tab.kind !== 'room') return;
   const now = Date.now();
@@ -800,7 +904,30 @@ document.getElementById('msg').addEventListener('input', () => {
   lastTypingSent = now;
   sendJson({ t: 'typing', room: tab.room });
 });
-document.getElementById('msg').addEventListener('keydown', e => { if (e.key === 'Enter') sendMsg(); });
+document.getElementById('msg').addEventListener('keydown', e => {
+  const suggestEl = document.getElementById('composerSuggest');
+  if (!suggestEl.hidden) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); moveSuggest(1);  return; }
+    if (e.key === 'ArrowUp')   { e.preventDefault(); moveSuggest(-1); return; }
+    if (e.key === 'Tab' || e.key === 'Enter') {
+      e.preventDefault();
+      const sel = suggestEl.querySelector('.suggest-item.selected .suggest-cmd');
+      if (sel) {
+        const c = COMMANDS.find(x => x.cmd === sel.textContent);
+        if (c) applySuggest(c);
+      }
+      return;
+    }
+    if (e.key === 'Escape') { suggestEl.hidden = true; return; }
+  }
+  if (e.key === 'Enter') sendMsg();
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!document.getElementById('commandModal').hidden)  { closeCommandModal();  return; }
+  if (!document.getElementById('passwordModal').hidden) { closePasswordModal(); return; }
+});
 document.getElementById('pass').addEventListener('keydown', e => {
   if (e.key === 'Enter') {
     connect('login', { user: document.getElementById('user').value, pass: document.getElementById('pass').value });

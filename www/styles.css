@@ -235,7 +235,7 @@ main{display:flex;flex-direction:column;min-height:0;min-width:0}
 
 /* ============ COMPOSER ============ */
 .composer-area{display:flex;flex-direction:column;background:var(--bg-elev);
-               border-top:1px solid var(--border);flex-shrink:0}
+               border-top:1px solid var(--border);flex-shrink:0;position:relative}
 .typing-indicator{min-height:18px;padding:4px 16px 0;font-size:11px;font-style:italic;
                   color:var(--muted);font-family:var(--sans)}
 .composer{display:flex;gap:10px;padding:8px 16px 12px}
@@ -265,3 +265,66 @@ main{display:flex;flex-direction:column;min-height:0;min-width:0}
 .member.clickable:hover .member-name{color:var(--accent)}
 .online-header{margin-top:18px}
 #onlineList:empty::before{content:"nobody else is online";display:block;padding:4px 6px;font-size:12px;color:var(--muted)}
+
+/* ---------- command suggest ---------- */
+.composer-suggest {
+  position: absolute;
+  bottom: 100%;
+  left: 16px;
+  right: 16px;
+  max-width: 520px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 -4px 20px rgba(0,0,0,.5);
+  max-height: 280px;
+  overflow-y: auto;
+  z-index: 20;
+  margin-bottom: 4px;
+}
+.composer-suggest[hidden] { display: none; }
+.suggest-item {
+  padding: 8px 12px;
+  cursor: pointer;
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  font-size: 13px;
+}
+.suggest-item:hover, .suggest-item.selected { background: rgba(107,138,253,.15); }
+.suggest-cmd  { font-family: var(--mono); color: var(--accent); font-weight: 600; }
+.suggest-args { font-family: var(--mono); color: var(--muted); font-size: 12px; }
+.suggest-desc { color: var(--muted); margin-left: auto; font-size: 11px; text-align: right; }
+
+/* ---------- command modal ---------- */
+.command-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 420px;
+  overflow-y: auto;
+  margin-bottom: 12px;
+}
+.command-list h3 {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .1em;
+  color: var(--muted);
+  margin: 12px 0 6px;
+  font-weight: 600;
+}
+.command-list h3:first-child { margin-top: 0; }
+.command-row {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background .15s;
+  font-size: 13px;
+}
+.command-row:hover { background: rgba(255,255,255,.05); }
+.command-row .cmd  { font-family: var(--mono); color: var(--accent); font-weight: 600; }
+.command-row .args { font-family: var(--mono); color: var(--muted); font-size: 12px; }
+.command-row .desc { color: var(--muted); margin-left: auto; font-size: 11px; text-align: right; }
