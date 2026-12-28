@@ -5,24 +5,40 @@ let autoResumeAttempt = false;
 const MAX_LINES = 2000;
 const SESSION_KEY = 'tcpchat_session';
 
-const tabsEl        = document.getElementById('tabs');
-const dmListEl      = document.getElementById('dmList');
-const logsEl        = document.getElementById('logs');
-const dot           = document.getElementById('dot');
-const statusText    = document.getElementById('statusText');
-const loginScreen   = document.getElementById('loginScreen');
-const appScreen     = document.getElementById('appScreen');
-const loginStatus   = document.getElementById('loginStatus');
+const tabsEl = document.getElementById('tabs');
+const dmListEl = document.getElementById('dmList');
+const logsEl = document.getElementById('logs');
+const dot = document.getElementById('dot');
+const statusText = document.getElementById('statusText');
+const loginScreen = document.getElementById('loginScreen');
+const appScreen = document.getElementById('appScreen');
+const loginStatus = document.getElementById('loginStatus');
+
+const roomConvKey = room => 'room:' + room.toLowerCase();
+const dmConvKey = (a, b) => {
+  const [x, y] = [a.toLowerCase(), b.toLowerCase()].sort();
+  return `dm:${x}|${y}`;
+};
+
+function loadHistory(tab) {
+  if (tab.historyLoading) return;
+  tab.historyLoading = true;
+  tab.buffered = [];
+  const conv = tab.kind === 'dm'
+    ? dmConvKey(currentUser, tab.peer)
+    : roomConvKey(tab.room);
+  sendJson({ t: 'history', conv });
+}
 
 /* ---------- session storage (token only, never password) ---------- */
 function saveSession(user, token) {
-  try { localStorage.setItem(SESSION_KEY, JSON.stringify({ user, token })); } catch {}
+  try { localStorage.setItem(SESSION_KEY, JSON.stringify({ user, token })); } catch { }
 }
 function loadSession() {
   try { return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch { return null; }
 }
 function clearSession() {
-  try { localStorage.removeItem(SESSION_KEY); } catch {}
+  try { localStorage.removeItem(SESSION_KEY); } catch { }
 }
 
 /* ---------- login/app screen toggle ---------- */
@@ -114,14 +130,14 @@ function updateTypingDisplay() {
   const users = typingByRoom.get(roomKey(tab.room));
   if (!users || users.size === 0) { el.textContent = ''; return; }
   const names = [...users.keys()];
-  if (names.length === 1)      el.textContent = `${names[0]} is typing…`;
+  if (names.length === 1) el.textContent = `${names[0]} is typing…`;
   else if (names.length === 2) el.textContent = `${names[0]} and ${names[1]} are typing…`;
-  else                          el.textContent = `${names.length} people are typing…`;
+  else el.textContent = `${names.length} people are typing…`;
 }
 
 /* ---------- members ---------- */
 const membersByRoom = new Map();
-const usersFetched  = new Set();
+const usersFetched = new Set();
 
 function addMember(room, user) {
   const key = roomKey(room);
@@ -211,8 +227,7 @@ let activeKey = 'system';
 const roomKey = room => 'room:' + room.toLowerCase();
 const activeTab = () => tabs.get(activeKey);
 
-function makeTab(key, kind, title, room, peer) 
-{
+function makeTab(key, kind, title, room, peer) {
   const tabEl = document.createElement('div');
   tabEl.className = 'tab';
   tabEl.setAttribute('role', 'tab');
@@ -237,7 +252,7 @@ function makeTab(key, kind, title, room, peer)
   }
   const logEl = document.createElement('div');
   logEl.className = 'tablog';
-  const tab = { key, kind, room, peer, title, tabEl, badgeEl, logEl, unread: 0 };
+  const tab = { key, kind, room, peer, title, tabEl, badgeEl, logEl, unread: 0, seenIds: new Set(), historyLoading: false, buffered: [] };
   tabEl.addEventListener('click', () => activate(key));
   tabEl.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') activate(key); });
   (kind === 'dm' ? dmListEl : tabsEl).append(tabEl);
@@ -245,9 +260,17 @@ function makeTab(key, kind, title, room, peer)
   tabs.set(key, tab);
   return tab;
 }
+
 function roomTab(room) {
-  return tabs.get(roomKey(room)) || makeTab(roomKey(room), 'room', '# ' + room, room);
+  const key = roomKey(room);
+  let tab = tabs.get(key);
+  if (!tab) {
+    tab = makeTab(key, 'room', '# ' + room, room);
+    loadHistory(tab);
+  }
+  return tab;
 }
+
 function activate(key) {
   const tab = tabs.get(key);
   if (!tab) return;
@@ -267,10 +290,18 @@ function activate(key) {
   const msgEl = document.getElementById('msg');
   if (msgEl && !appScreen.hidden) msgEl.focus();
 }
+
 const dmKey = user => 'dm:' + user.toLowerCase();
 function dmTab(peer) {
-  return tabs.get(dmKey(peer)) || makeTab(dmKey(peer), 'dm', '@ ' + peer, null, peer);
+  const key = dmKey(peer);
+  let tab = tabs.get(key);
+  if (!tab) {
+    tab = makeTab(key, 'dm', '@ ' + peer, null, peer);
+    loadHistory(tab);
+  }
+  return tab;
 }
+
 function removeDmTab(key) {
   const tab = tabs.get(key);
   if (!tab) return;
@@ -363,22 +394,17 @@ function appendLine(text, cls, tab = activeTab()) {
   div.textContent = text;
   addToLog(div, tab);
 }
-function renderChat(room, who, body, ts, dmTabOverride) {
-  if (!room && !dmTabOverride) {
-    const prefix = formatTime(ts) ? `[${formatTime(ts)}] ` : '';
-    appendLine(prefix + (who === 'Server' ? body : `${who}: ${body}`), 'sys', activeTab());
-    return;
-  }
-  const tab = dmTabOverride || roomTab(room);
-  const timeStr = formatTime(ts);
+
+// Core DOM build — no guards, assumes caller knows what to draw.
+function drawMessage(tab, who, body, ts) {
   if (who === 'Server') {
     const div = document.createElement('div');
     div.className = 'line msg sys';
-    div.textContent = timeStr ? `[${timeStr}] ${body}` : body;
+    div.textContent = formatTime(ts) ? `[${formatTime(ts)}] ${body}` : body;
     addToLog(div, tab);
     return;
   }
-  if (!dmTabOverride) { clearTyping(room, who); addMember(room, who); }
+  const timeStr = formatTime(ts);
   const last = tab.logEl.lastElementChild;
   let grouped = false;
   if (last && last.dataset.user === who && last.dataset.ts) {
@@ -419,6 +445,31 @@ function renderChat(room, who, body, ts, dmTabOverride) {
     tab.badgeEl.hidden = false;
   }
   addToLog(div, tab);
+}
+
+// Public entry — guards + buffering + dedup, then delegates to drawMessage.
+function renderChat(room, who, body, ts, dmTabOverride, id) {
+  if (!room && !dmTabOverride) {
+    const prefix = formatTime(ts) ? `[${formatTime(ts)}] ` : '';
+    appendLine(prefix + (who === 'Server' ? body : `${who}: ${body}`), 'sys', activeTab());
+    return;
+  }
+  const tab = dmTabOverride || roomTab(room);
+
+  if (who !== 'Server') {
+    // During history load, buffer live messages — they render after history arrives
+    if (tab.historyLoading) {
+      tab.buffered.push({ who, body, ts, id });
+      return;
+    }
+    // Dedup by ID — a message that was in history + re-sent live shouldn't render twice
+    if (id != null) {
+      if (tab.seenIds.has(id)) return;
+      tab.seenIds.add(id);
+    }
+    if (!dmTabOverride) { clearTyping(room, who); addMember(room, who); }
+  }
+  drawMessage(tab, who, body, ts);
 }
 
 /* ---------- direct messages + who is online ---------- */
@@ -467,7 +518,7 @@ function openDm(user) { activate(dmTab(user).key); }
 
 function renderDm(m) {
   const mine = m.from.toLowerCase() === currentUser.toLowerCase();
-  renderChat(null, m.from, m.body, m.ts, dmTab(mine ? m.to : m.from));
+  renderChat(null, m.from, m.body, m.ts, dmTab(mine ? m.to : m.from), m.id);
 }
 
 function renderJson(m) {
@@ -485,7 +536,7 @@ function renderJson(m) {
       return;
     }
     case 'left': return removeRoomTab(m.room);
-    case 'msg':  return renderChat(m.room, m.from, m.body, m.ts);
+    case 'msg': return renderChat(m.room, m.from, m.body, m.ts, undefined, m.id);
     case 'sys': {
       const parsedUsers = parseUsersResponse(body);
       if (parsedUsers) { setRoomMembers(parsedUsers.room, parsedUsers.users); return; }
@@ -498,8 +549,8 @@ function renderJson(m) {
       const prefix = m.ts ? `[${formatTime(m.ts)}] ` : '';
       return appendLine(prefix + body, 'sys', activeTab());
     }
-    case 'dm':       return renderDm(m);
-    case 'online':   return setOnline(m.users);
+    case 'dm': return renderDm(m);
+    case 'online': return setOnline(m.users);
     case 'presence': return onPresence(m);
     case 'typing': return setTyping(m.room, m.from);
     case 'ok': {
@@ -531,6 +582,35 @@ function renderJson(m) {
       const tab = (m.room && tabs.get(roomKey(m.room))) || (m.to && tabs.get(dmKey(m.to)));
       return appendLine('* ' + (body || 'error'), 'err', tab || activeTab());
     }
+    case 'history': {
+      let tab;
+      if (m.conv.startsWith('room:')) {
+        tab = tabs.get(roomKey(m.conv.slice(5)));
+      } else if (m.conv.startsWith('dm:')) {
+        const peers = m.conv.slice(3).split('|');
+        const peer = peers.find(u => u.toLowerCase() !== currentUser.toLowerCase()) || '';
+        tab = tabs.get(dmKey(peer));
+      }
+      if (!tab) return;
+      tab.historyLoading = false;
+
+      for (const msg of m.messages || []) {
+        if (msg.id != null) {
+          if (tab.seenIds.has(msg.id)) continue;
+          tab.seenIds.add(msg.id);
+        }
+        drawMessage(tab, msg.sender, msg.body, msg.ts);
+      }
+      for (const b of tab.buffered) {
+        if (b.id != null) {
+          if (tab.seenIds.has(b.id)) continue;
+          tab.seenIds.add(b.id);
+        }
+        drawMessage(tab, b.who, b.body, b.ts);
+      }
+      tab.buffered = [];
+      return;
+    }
     default: console.warn('unknown event type:', m.t, m); return;
   }
 }
@@ -540,7 +620,7 @@ function renderLine(raw) {
   if (!raw.trim()) return;
   if (raw.startsWith('{')) {
     let m = null;
-    try { m = JSON.parse(raw); } catch {}
+    try { m = JSON.parse(raw); } catch { }
     if (m) return renderJson(m);
   }
 }
@@ -596,7 +676,7 @@ function connect(mode, opts = {}) {
       showLogin('Connection lost', true);
     }
   };
-  thisWs.onerror = () => {};
+  thisWs.onerror = () => { };
 }
 
 function logout() {
@@ -604,7 +684,7 @@ function logout() {
   const pop = document.getElementById('accountPopover');
   if (pop) pop.hidden = true;
   if (ws && ws.readyState === WebSocket.OPEN) {
-    try { ws.send(JSON.stringify({ t: 'logout' })); } catch {}
+    try { ws.send(JSON.stringify({ t: 'logout' })); } catch { }
   }
   setTimeout(() => {
     if (ws) { ws.onclose = null; ws.close(); ws = null; }
@@ -672,9 +752,11 @@ document.getElementById('msg').addEventListener('input', () => {
   sendJson({ t: 'typing', room: tab.room });
 });
 document.getElementById('msg').addEventListener('keydown', e => { if (e.key === 'Enter') sendMsg(); });
-document.getElementById('pass').addEventListener('keydown', e => { if (e.key === 'Enter') {
-  connect('login', { user: document.getElementById('user').value, pass: document.getElementById('pass').value });
-}});
+document.getElementById('pass').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    connect('login', { user: document.getElementById('user').value, pass: document.getElementById('pass').value });
+  }
+});
 document.getElementById('roomName').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(); });
 
 /* ---------- init ---------- */

@@ -5,6 +5,14 @@ using System.Text;
 using System.Text.Json;
 using MySqlConnector;
 
+class HistoryMsg
+{
+    public long Id { get; set; }
+    public string Sender { get; set; } = "";
+    public string Body { get; set; } = "";
+    public string Ts { get; set; } = "";
+}
+
 static partial class TCPServer
 {
     static void SetupDatabaseConfiguration()
@@ -357,9 +365,9 @@ static partial class TCPServer
         }
     }
 
-    static List<(long id, string sender, string body, string ts)> LoadMessages(string conv, int limit)
+    static List<HistoryMsg> LoadMessages(string conv, int limit)
     {
-        var result = new List<(long, string, string, string)>();
+        var result = new List<HistoryMsg>();
         try
         {
             using var connection = new MySqlConnection(connectionString);
@@ -377,7 +385,13 @@ static partial class TCPServer
             {
                 var dt = reader.GetDateTime("ts");
                 string iso = DateTime.SpecifyKind(dt, DateTimeKind.Utc).ToString("o");
-                result.Add((reader.GetInt64("id"), reader.GetString("sender"), reader.GetString("body"), iso));
+                result.Add(new HistoryMsg
+                {
+                    Id = reader.GetInt64("id"),
+                    Sender = reader.GetString("sender"),
+                    Body = reader.GetString("body"),
+                    Ts = iso
+                });
             }
         }
         catch (Exception ex)
