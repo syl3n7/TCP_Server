@@ -209,6 +209,22 @@ static partial class TCPServer
                     command.ExecuteNonQuery();
                 }
 
+                // Create sessions table if it doesn't exist
+                string createSessionsSql = @"
+    CREATE TABLE IF NOT EXISTS sessions (
+        token       VARCHAR(64)  PRIMARY KEY,
+        username    VARCHAR(50)  NOT NULL,
+        created_at  DATETIME(6)  NOT NULL,
+        expires_at  DATETIME(6)  NOT NULL,
+        INDEX idx_username (username),
+        INDEX idx_expires (expires_at)
+    )";
+
+                using (var command = new MySqlCommand(createSessionsSql, connection))
+                {
+                    command.ExecuteNonQuery();
+                }
+
                 // Check if admin user exists, if not create it
                 string checkAdminSql = "SELECT COUNT(*) FROM users WHERE username = 'admin'";
                 using (var command = new MySqlCommand(checkAdminSql, connection))
