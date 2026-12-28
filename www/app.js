@@ -530,7 +530,7 @@ function renderJson(m) {
       const tab = (m.room && tabs.get(roomKey(m.room))) || (m.to && tabs.get(dmKey(m.to)));
       return appendLine('* ' + (body || 'error'), 'err', tab || activeTab());
     }
-    default: return appendLine(JSON.stringify(m), 'sys');
+    default: console.warn('unknown event type:', m.t, m); return;
   }
 }
 
