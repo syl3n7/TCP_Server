@@ -50,6 +50,13 @@ static partial class TCPServer
                     return Get("body");
                 case "join":     return $"/join {Get("room")}";
                 case "leave":    return $"/leave {Get("room")}";
+                case "react":
+                    {
+                        if (!root.TryGetProperty("id", out var idEl) || !idEl.TryGetInt64(out long mid)) return "";
+                        string emoji = Get("emoji");
+                        if (emoji.Length == 0) return "";
+                        return $"/react {mid}|{emoji}";
+                    }
                 case "dm":       return $"/dm {Get("to")} {Get("body")}";
                 case "password": //brackets so that the local declarations work :-)
                     {

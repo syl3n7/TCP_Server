@@ -11,6 +11,13 @@ class HistoryMsg
     public string Sender { get; set; } = "";
     public string Body { get; set; } = "";
     public string Ts { get; set; } = "";
+    public List<ReactionSummary>? Reactions { get; set; }
+}
+
+class ReactionSummary
+{
+    public string Emoji { get; set; } = "";
+    public List<string> Users { get; set; } = new();
 }
 
 static partial class TCPServer
@@ -211,16 +218,31 @@ static partial class TCPServer
 
                 // Create sessions table if it doesn't exist
                 string createSessionsSql = @"
-    CREATE TABLE IF NOT EXISTS sessions (
-        token       VARCHAR(64)  PRIMARY KEY,
-        username    VARCHAR(50)  NOT NULL,
-        created_at  DATETIME(6)  NOT NULL,
-        expires_at  DATETIME(6)  NOT NULL,
-        INDEX idx_username (username),
-        INDEX idx_expires (expires_at)
-    )";
+                    CREATE TABLE IF NOT EXISTS sessions (
+                        token       VARCHAR(64)  PRIMARY KEY,
+                        username    VARCHAR(50)  NOT NULL,
+                        created_at  DATETIME(6)  NOT NULL,
+                        expires_at  DATETIME(6)  NOT NULL,
+                        INDEX idx_username (username),
+                        INDEX idx_expires (expires_at)
+                    )";
 
                 using (var command = new MySqlCommand(createSessionsSql, connection))
+                {
+                    command.ExecuteNonQuery();
+                }
+
+                // Create reactions table if it doesn't exist
+                string createReactionsSql = @"
+                    CREATE TABLE IF NOT EXISTS reactions (
+                        message_id  BIGINT       NOT NULL,
+                        username    VARCHAR(50)  NOT NULL,
+                        emoji       VARCHAR(16)  NOT NULL,
+                        PRIMARY KEY (message_id, username, emoji),
+                        INDEX idx_message (message_id)
+                    )";
+
+                using (var command = new MySqlCommand(createReactionsSql, connection))
                 {
                     command.ExecuteNonQuery();
                 }
@@ -388,11 +410,8 @@ static partial class TCPServer
         {
             using var connection = new MySqlConnection(connectionString);
             connection.Open();
-            string sql = @"SELECT id, sender, body, ts
-                       FROM messages
-                       WHERE conv = @conv
-                       ORDER BY id DESC
-                       LIMIT @limit";
+            string sql = @"SELECT id, sender, body, ts FROM messages
+                       WHERE conv = @conv ORDER BY id DESC LIMIT @limit";
             using var cmd = new MySqlCommand(sql, connection);
             cmd.Parameters.AddWithValue("@conv", conv);
             cmd.Parameters.AddWithValue("@limit", limit);
@@ -410,11 +429,28 @@ static partial class TCPServer
                 });
             }
         }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"LoadMessages error: {ex.Message}");
-        }
+        catch (Exception ex) { Console.WriteLine($"LoadMessages error: {ex.Message}"); }
+
         result.Reverse();
+
+        if (result.Count > 0)
+        {
+            var reactions = LoadReactions(result.Select(m => m.Id));
+            foreach (var m in result)
+            {
+                if (reactions.TryGetValue(m.Id, out var list))
+                {
+                    m.Reactions = list
+                        .GroupBy(r => r.emoji)
+                        .Select(g => new ReactionSummary
+                        {
+                            Emoji = g.Key,
+                            Users = g.Select(x => x.username).ToList()
+                        })
+                        .ToList();
+                }
+            }
+        }
         return result;
     }
 
@@ -441,5 +477,81 @@ static partial class TCPServer
             Console.WriteLine($"UpdatePassword error: {ex.Message}");
             return false;
         }
+    }
+
+    static bool? ToggleReaction(long messageId, string username, string emoji)
+    {
+        try
+        {
+            using var conn = new MySqlConnection(connectionString);
+            conn.Open();
+            using (var check = new MySqlCommand(
+                "SELECT COUNT(*) FROM reactions WHERE message_id=@m AND username=@u AND emoji=@e", conn))
+            {
+                check.Parameters.AddWithValue("@m", messageId);
+                check.Parameters.AddWithValue("@u", username);
+                check.Parameters.AddWithValue("@e", emoji);
+                bool exists = Convert.ToInt64(check.ExecuteScalar()) > 0;
+                if (exists)
+                {
+                    using var del = new MySqlCommand(
+                        "DELETE FROM reactions WHERE message_id=@m AND username=@u AND emoji=@e", conn);
+                    del.Parameters.AddWithValue("@m", messageId);
+                    del.Parameters.AddWithValue("@u", username);
+                    del.Parameters.AddWithValue("@e", emoji);
+                    del.ExecuteNonQuery();
+                    return false;
+                }
+            }
+            using (var ins = new MySqlCommand(
+                "INSERT INTO reactions (message_id, username, emoji) VALUES (@m, @u, @e)", conn))
+            {
+                ins.Parameters.AddWithValue("@m", messageId);
+                ins.Parameters.AddWithValue("@u", username);
+                ins.Parameters.AddWithValue("@e", emoji);
+                ins.ExecuteNonQuery();
+            }
+            return true;
+        }
+        catch (Exception ex) { Console.WriteLine($"ToggleReaction error: {ex.Message}"); return null; }
+    }
+
+    static Dictionary<long, List<(string emoji, string username)>> LoadReactions(IEnumerable<long> messageIds)
+    {
+        var result = new Dictionary<long, List<(string, string)>>();
+        var ids = messageIds.ToList();
+        if (ids.Count == 0) return result;
+        try
+        {
+            using var conn = new MySqlConnection(connectionString);
+            conn.Open();
+            var pars = new List<string>();
+            for (int i = 0; i < ids.Count; i++) pars.Add($"@id{i}");
+            string sql = $"SELECT message_id, emoji, username FROM reactions WHERE message_id IN ({string.Join(",", pars)})";
+            using var cmd = new MySqlCommand(sql, conn);
+            for (int i = 0; i < ids.Count; i++) cmd.Parameters.AddWithValue($"@id{i}", ids[i]);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                long mid = reader.GetInt64("message_id");
+                if (!result.ContainsKey(mid)) result[mid] = new List<(string, string)>();
+                result[mid].Add((reader.GetString("emoji"), reader.GetString("username")));
+            }
+        }
+        catch (Exception ex) { Console.WriteLine($"LoadReactions error: {ex.Message}"); }
+        return result;
+    }
+
+    static string? GetMessageConv(long messageId)
+    {
+        try
+        {
+            using var conn = new MySqlConnection(connectionString);
+            conn.Open();
+            using var cmd = new MySqlCommand("SELECT conv FROM messages WHERE id=@id", conn);
+            cmd.Parameters.AddWithValue("@id", messageId);
+            return cmd.ExecuteScalar() as string;
+        }
+        catch (Exception ex) { Console.WriteLine($"GetMessageConv error: {ex.Message}"); return null; }
     }
 }

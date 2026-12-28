@@ -370,6 +370,25 @@ static partial class TCPServer
                             SendDirectMessage(dmParts[0], dmParts[1], clientInfo, ws);
                             break;
 
+                        case "/react":
+                            {
+                                var parts = parameter.Split('|');
+                                if (parts.Length != 2) { SendSys(ws, "Invalid reaction"); break; }
+                                if (!long.TryParse(parts[0], out long mid)) { SendSys(ws, "Invalid message id"); break; }
+                                string emoji = parts[1];
+                                if (!IsAllowedEmoji(emoji)) { SendSys(ws, "Unsupported emoji"); break; }
+
+                                string? conv = GetMessageConv(mid);
+                                if (conv == null) { SendSys(ws, "Message not found"); break; }
+                                if (!CanAccessConv(conv, clientInfo)) { SendErr(ws, "not allowed"); break; }
+
+                                bool? added = ToggleReaction(mid, clientInfo.Username, emoji);
+                                if (added == null) { SendSys(ws, "Reaction failed"); break; }
+
+                                BroadcastReaction(conv, mid, clientInfo.Username, emoji, added.Value);
+                                break;
+                            }
+
                         case "/password":
                             {
                                 var pwParts = parameter.Split('|');

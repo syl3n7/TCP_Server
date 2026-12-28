@@ -288,4 +288,40 @@ static partial class TCPServer
             SendJson(ws, new Evt { T = "err", To = recipients[0].Username, Body = $"Failed to deliver: {ex.Message}" });
         }
     }
+    static bool IsAllowedEmoji(string emoji) =>
+    emoji == "\U0001F44D"            // 👍
+    || emoji == "\u2764\uFE0F"        // ❤️
+    || emoji == "\U0001F602"          // 😂
+    || emoji == "\U0001F62E"          // 😮
+    || emoji == "\U0001F622"          // 😢
+    || emoji == "\U0001F389";         // 🎉
+
+    static void BroadcastReaction(string conv, long messageId, string username, string emoji, bool added)
+    {
+        var evt = new { t = "reaction", id = messageId, from = username, emoji, added };
+        if (conv.StartsWith("room:", StringComparison.OrdinalIgnoreCase))
+        {
+            string roomName = conv[5..];
+            ChatRoom? room;
+            lock (roomsLock) { chatRooms.TryGetValue(roomName.ToLower(), out room); }
+            if (room == null) return;
+            foreach (var client in room.Clients)
+            {
+                if (client.MuteBroadcast) continue;
+                try { SendJson(client.Ws, evt); } catch { }
+            }
+        }
+        else if (conv.StartsWith("dm:", StringComparison.OrdinalIgnoreCase))
+        {
+            var peers = conv[3..].Split('|');
+            foreach (var c in AllClients())
+            {
+                if (c.MuteBroadcast) continue;
+                if (peers.Contains(c.Username, StringComparer.OrdinalIgnoreCase))
+                {
+                    try { SendJson(c.Ws, evt); } catch { }
+                }
+            }
+        }
+    }
 }
