@@ -43,22 +43,22 @@ function clearSession() {
 
 /* ---------- command metadata + autocomplete ---------- */
 const COMMANDS = [
-  { cmd: '/help',        desc: 'Show available commands',           noArg: true },
-  { cmd: '/list-rooms',  desc: 'List all rooms',                    noArg: true },
-  { cmd: '/users',       desc: 'List users in current room',        noArg: true },
-  { cmd: '/who',         desc: 'List online users',                 noArg: true },
-  { cmd: '/join',        desc: 'Join a room (keeps others)',        args: '<room>' },
-  { cmd: '/leave',       desc: 'Leave a room',                      args: '<room>' },
-  { cmd: '/create-room', desc: 'Create a new room',                 args: '<room>' },
-  { cmd: '/join-room',   desc: 'Switch to a room (leaves current)', args: '<room>' },
-  { cmd: '/dm',          desc: 'Send a direct message',             args: '<user> <msg>' },
+  { cmd: '/help', desc: 'Show available commands', noArg: true },
+  { cmd: '/list-rooms', desc: 'List all rooms', noArg: true },
+  { cmd: '/users', desc: 'List users in current room', noArg: true },
+  { cmd: '/who', desc: 'List online users', noArg: true },
+  { cmd: '/join', desc: 'Join a room (keeps others)', args: '<room>' },
+  { cmd: '/leave', desc: 'Leave a room', args: '<room>' },
+  { cmd: '/create-room', desc: 'Create a new room', args: '<room>' },
+  { cmd: '/join-room', desc: 'Switch to a room (leaves current)', args: '<room>' },
+  { cmd: '/dm', desc: 'Send a direct message', args: '<user> <msg>' },
   // admin-only
-  { cmd: '/server-status', desc: 'Show server stats',       admin: true, noArg: true },
-  { cmd: '/kick',          desc: 'Kick a user',             admin: true, args: '<user>' },
-  { cmd: '/ban',           desc: 'Ban a user',              admin: true, args: '<user> <minutes>' },
-  { cmd: '/delete-room',   desc: 'Delete a room',           admin: true, args: '<room>' },
-  { cmd: '/broadcast',     desc: 'Broadcast to all',        admin: true, args: '<msg>' },
-  { cmd: '/synth-test',    desc: 'Run synthetic load test', admin: true, args: '[clients] [rooms] [msgs]' },
+  { cmd: '/server-status', desc: 'Show server stats', admin: true, noArg: true },
+  { cmd: '/kick', desc: 'Kick a user', admin: true, args: '<user>' },
+  { cmd: '/ban', desc: 'Ban a user', admin: true, args: '<user> <minutes>' },
+  { cmd: '/delete-room', desc: 'Delete a room', admin: true, args: '<room>' },
+  { cmd: '/broadcast', desc: 'Broadcast to all', admin: true, args: '<msg>' },
+  { cmd: '/synth-test', desc: 'Run synthetic load test', admin: true, args: '[clients] [rooms] [msgs]' },
 ];
 
 let suggestIndex = 0;
@@ -68,8 +68,8 @@ function visibleCommands() {
 }
 
 function updateSuggest() {
-  const inp  = document.getElementById('msg');
-  const el   = document.getElementById('composerSuggest');
+  const inp = document.getElementById('msg');
+  const el = document.getElementById('composerSuggest');
   const text = inp.value;
   if (!text.startsWith('/') || text.includes(' ')) { el.hidden = true; return; }
   const q = text.toLowerCase();
@@ -80,7 +80,7 @@ function updateSuggest() {
   matches.forEach((c, i) => {
     const div = document.createElement('div');
     div.className = 'suggest-item' + (i === 0 ? ' selected' : '');
-    const cmdEl  = document.createElement('span'); cmdEl.className  = 'suggest-cmd';  cmdEl.textContent  = c.cmd;
+    const cmdEl = document.createElement('span'); cmdEl.className = 'suggest-cmd'; cmdEl.textContent = c.cmd;
     const descEl = document.createElement('span'); descEl.className = 'suggest-desc'; descEl.textContent = c.desc;
     div.append(cmdEl);
     if (c.args) {
@@ -95,7 +95,7 @@ function updateSuggest() {
 }
 
 function moveSuggest(delta) {
-  const el    = document.getElementById('composerSuggest');
+  const el = document.getElementById('composerSuggest');
   const items = el.querySelectorAll('.suggest-item');
   if (items.length === 0) return;
   suggestIndex = (suggestIndex + delta + items.length) % items.length;
@@ -113,8 +113,8 @@ function applySuggest(c) {
 function openCommandModal() {
   const el = document.getElementById('commandList');
   el.innerHTML = '';
-  const users  = COMMANDS.filter(c => !c.admin);
-  const admins = COMMANDS.filter(c =>  c.admin && currentUser === 'admin');
+  const users = COMMANDS.filter(c => !c.admin);
+  const admins = COMMANDS.filter(c => c.admin && currentUser === 'admin');
   addCommandGroup(el, 'User Commands', users);
   if (admins.length) addCommandGroup(el, 'Admin Commands', admins);
   document.getElementById('commandModal').hidden = false;
@@ -127,7 +127,7 @@ function addCommandGroup(parent, title, cmds) {
   for (const c of cmds) {
     const row = document.createElement('div');
     row.className = 'command-row';
-    const cmdEl  = document.createElement('span'); cmdEl.className  = 'cmd';  cmdEl.textContent  = c.cmd;
+    const cmdEl = document.createElement('span'); cmdEl.className = 'cmd'; cmdEl.textContent = c.cmd;
     const descEl = document.createElement('span'); descEl.className = 'desc'; descEl.textContent = c.desc;
     row.append(cmdEl);
     if (c.args) {
@@ -498,8 +498,71 @@ function appendLine(text, cls, tab = activeTab()) {
   addToLog(div, tab);
 }
 
+/* ---------- reactions ---------- */
+const reactionsByMsgId = new Map();   // long id -> Map<emoji, Set<username>>
+const ALLOWED_EMOJIS = ['\u{1F44D}', '\u2764\uFE0F', '\u{1F602}', '\u{1F62E}', '\u{1F622}', '\u{1F389}'];
+
+function getReactions(id) {
+  if (!reactionsByMsgId.has(id)) reactionsByMsgId.set(id, new Map());
+  return reactionsByMsgId.get(id);
+}
+
+function initReactions(id, reactionsArr) {
+  if (reactionsByMsgId.has(id)) return;   // don't overwrite state built by earlier live events
+  const map = new Map();
+  if (Array.isArray(reactionsArr)) {
+    for (const r of reactionsArr) {
+      if (!map.has(r.emoji)) map.set(r.emoji, new Set());
+      for (const u of (r.users || [])) map.get(r.emoji).add(u);
+    }
+  }
+  reactionsByMsgId.set(id, map);
+}
+
+function toggleReactionLocal(id, username, emoji, added) {
+  const map = getReactions(id);
+  if (added) {
+    if (!map.has(emoji)) map.set(emoji, new Set());
+    map.get(emoji).add(username);
+  } else {
+    if (map.has(emoji)) {
+      map.get(emoji).delete(username);
+      if (map.get(emoji).size === 0) map.delete(emoji);
+    }
+  }
+}
+
+function renderReactionsDom(container, id) {
+  container.innerHTML = '';
+  const map = getReactions(id);
+  for (const [emoji, users] of map) {
+    const chip = document.createElement('button');
+    chip.className = 'reaction-chip';
+    if (users.has(currentUser)) chip.classList.add('mine');
+    chip.textContent = `${emoji} ${users.size}`;
+    chip.title = [...users].join(', ');
+    chip.addEventListener('click', () => sendJson({ t: 'react', id, emoji }));
+    container.appendChild(chip);
+  }
+}
+
+function createReactionPicker(id) {
+  const picker = document.createElement('div');
+  picker.className = 'reaction-picker';
+  for (const emoji of ALLOWED_EMOJIS) {
+    const btn = document.createElement('button');
+    btn.textContent = emoji;
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      sendJson({ t: 'react', id, emoji });
+    });
+    picker.appendChild(btn);
+  }
+  return picker;
+}
+
 // Core DOM build — no guards, assumes caller knows what to draw.
-function drawMessage(tab, who, body, ts) {
+function drawMessage(tab, who, body, ts, id, reactionsArr) {
   if (who === 'Server') {
     const div = document.createElement('div');
     div.className = 'line msg sys';
@@ -519,10 +582,13 @@ function drawMessage(tab, who, body, ts) {
   div.className = 'line msg' + (grouped ? ' grouped' : '') + (who === currentUser ? ' self' : '');
   div.dataset.user = who;
   div.dataset.ts = ts || new Date().toISOString();
+  if (id != null) div.dataset.id = id;
+
   const av = document.createElement('div');
   av.className = 'msg-avatar';
   av.style.background = userColor(who);
   av.textContent = (who[0] || '?').toUpperCase();
+
   const bodyEl = document.createElement('div');
   bodyEl.className = 'msg-body';
   const meta = document.createElement('div');
@@ -537,11 +603,23 @@ function drawMessage(tab, who, body, ts) {
     tEl.textContent = timeStr;
     meta.appendChild(tEl);
   }
+
   const textEl = document.createElement('div');
   textEl.className = 'msg-text';
   textEl.textContent = body;
-  bodyEl.append(meta, textEl);
+
+  const reactionsEl = document.createElement('div');
+  reactionsEl.className = 'msg-reactions';
+  if (id != null) {
+    initReactions(id, reactionsArr);
+    renderReactionsDom(reactionsEl, id);
+  }
+
+  bodyEl.append(meta, textEl, reactionsEl);
+  if (id != null) bodyEl.append(createReactionPicker(id));
+
   div.append(av, bodyEl);
+
   if (tab !== activeTab()) {
     tab.unread++;
     tab.badgeEl.textContent = tab.unread > 99 ? '99+' : tab.unread;
@@ -572,7 +650,7 @@ function renderChat(room, who, body, ts, dmTabOverride, id) {
     }
     if (!dmTabOverride) { clearTyping(room, who); addMember(room, who); }
   }
-  drawMessage(tab, who, body, ts);
+  drawMessage(tab, who, body, ts, id);
 }
 
 /* ---------- direct messages + who is online ---------- */
@@ -624,6 +702,15 @@ function renderDm(m) {
   renderChat(null, m.from, m.body, m.ts, dmTab(mine ? m.to : m.from), m.id);
 }
 
+function onReaction(m) {
+  toggleReactionLocal(m.id, m.from, m.emoji, m.added);
+  const msgEl = document.querySelector(`.line.msg[data-id="${m.id}"]`);
+  if (msgEl) {
+    const reactionsEl = msgEl.querySelector('.msg-reactions');
+    if (reactionsEl) renderReactionsDom(reactionsEl, m.id);
+  }
+}
+
 function renderJson(m) {
   const body = m.body || '';
   switch (m.t) {
@@ -639,6 +726,7 @@ function renderJson(m) {
       return;
     }
     case 'left': return removeRoomTab(m.room);
+    case 'reaction': return onReaction(m);
     case 'msg': return renderChat(m.room, m.from, m.body, m.ts, undefined, m.id);
     case 'sys': {
       const parsedUsers = parseUsersResponse(body);
@@ -716,14 +804,14 @@ function renderJson(m) {
           if (tab.seenIds.has(msg.id)) continue;
           tab.seenIds.add(msg.id);
         }
-        drawMessage(tab, msg.sender, msg.body, msg.ts);
+        drawMessage(tab, msg.sender, msg.body, msg.ts, msg.id, msg.reactions);
       }
       for (const b of tab.buffered) {
         if (b.id != null) {
           if (tab.seenIds.has(b.id)) continue;
           tab.seenIds.add(b.id);
         }
-        drawMessage(tab, b.who, b.body, b.ts);
+        drawMessage(tab, b.who, b.body, b.ts, b.id);
       }
       tab.buffered = [];
       return;
@@ -907,8 +995,8 @@ document.getElementById('msg').addEventListener('input', () => {
 document.getElementById('msg').addEventListener('keydown', e => {
   const suggestEl = document.getElementById('composerSuggest');
   if (!suggestEl.hidden) {
-    if (e.key === 'ArrowDown') { e.preventDefault(); moveSuggest(1);  return; }
-    if (e.key === 'ArrowUp')   { e.preventDefault(); moveSuggest(-1); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); moveSuggest(1); return; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); moveSuggest(-1); return; }
     if (e.key === 'Tab' || e.key === 'Enter') {
       e.preventDefault();
       const sel = suggestEl.querySelector('.suggest-item.selected .suggest-cmd');
@@ -925,7 +1013,7 @@ document.getElementById('msg').addEventListener('keydown', e => {
 
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
-  if (!document.getElementById('commandModal').hidden)  { closeCommandModal();  return; }
+  if (!document.getElementById('commandModal').hidden) { closeCommandModal(); return; }
   if (!document.getElementById('passwordModal').hidden) { closePasswordModal(); return; }
 });
 document.getElementById('pass').addEventListener('keydown', e => {
