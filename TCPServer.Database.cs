@@ -401,4 +401,29 @@ static partial class TCPServer
         result.Reverse();
         return result;
     }
+
+    static bool UpdatePassword(string username, string oldPassword, string newPassword)
+    {
+        try
+        {
+            if (!ValidateUserFromDatabase(username, oldPassword)) return false;
+
+            using var connection = new MySqlConnection(connectionString);
+            connection.Open();
+            string newSalt = GenerateSalt();
+            string newHash = HashPassword(newPassword, newSalt);
+            string sql = @"UPDATE users SET password_hash = @hash, salt = @salt
+                       WHERE username = @username";
+            using var cmd = new MySqlCommand(sql, connection);
+            cmd.Parameters.AddWithValue("@hash", newHash);
+            cmd.Parameters.AddWithValue("@salt", newSalt);
+            cmd.Parameters.AddWithValue("@username", username);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"UpdatePassword error: {ex.Message}");
+            return false;
+        }
+    }
 }

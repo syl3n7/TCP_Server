@@ -549,6 +549,20 @@ function renderJson(m) {
       const prefix = m.ts ? `[${formatTime(m.ts)}] ` : '';
       return appendLine(prefix + body, 'sys', activeTab());
     }
+
+    case 'password_ok': {
+      const st = document.getElementById('pwStatus');
+      st.textContent = 'Password changed. Other sessions have been logged out.';
+      st.className = 'login-status success';
+      setTimeout(closePasswordModal, 1500);
+      return;
+    }
+    case 'password_err': {
+      const st = document.getElementById('pwStatus');
+      st.textContent = m.body || 'Password change failed.';
+      st.className = 'login-status error';
+      return;
+    }
     case 'dm': return renderDm(m);
     case 'online': return setOnline(m.users);
     case 'presence': return onPresence(m);
@@ -679,6 +693,41 @@ function connect(mode, opts = {}) {
   thisWs.onerror = () => { };
 }
 
+function openPasswordModal() {
+  const pop = document.getElementById('accountPopover');
+  if (pop) pop.hidden = true;
+  document.getElementById('pwOld').value = '';
+  document.getElementById('pwNew').value = '';
+  document.getElementById('pwConfirm').value = '';
+  const st = document.getElementById('pwStatus');
+  st.textContent = '';
+  st.className = 'login-status';
+  document.getElementById('passwordModal').hidden = false;
+  document.getElementById('pwOld').focus();
+}
+
+function closePasswordModal() {
+  document.getElementById('passwordModal').hidden = true;
+}
+
+function submitPasswordChange() {
+  const oldPw = document.getElementById('pwOld').value;
+  const newPw = document.getElementById('pwNew').value;
+  const confirm = document.getElementById('pwConfirm').value;
+  const st = document.getElementById('pwStatus');
+
+  st.className = 'login-status error';
+
+  if (!oldPw || !newPw || !confirm) { st.textContent = 'All fields required.'; return; }
+  if (newPw !== confirm) { st.textContent = 'New passwords do not match.'; return; }
+  if (newPw.length < 4) { st.textContent = 'New password too short (min 4 chars).'; return; }
+  if (newPw === oldPw) { st.textContent = 'New password must differ from current.'; return; }
+
+  st.textContent = 'Sending…';
+  st.className = 'login-status';
+  sendJson({ t: 'password', old: oldPw, new: newPw });
+}
+
 function logout() {
   clearSession();
   const pop = document.getElementById('accountPopover');
@@ -758,6 +807,9 @@ document.getElementById('pass').addEventListener('keydown', e => {
   }
 });
 document.getElementById('roomName').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !document.getElementById('passwordModal').hidden) closePasswordModal();
+});
 
 /* ---------- init ---------- */
 resetTabs();

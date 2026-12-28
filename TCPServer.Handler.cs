@@ -263,16 +263,16 @@ static partial class TCPServer
                     continue;
                 }
 
-                // DMs are private: keep their text out of the console and the chat log.
+                // DMs and passwords are private: keep their text out of the console and the chat log.
                 bool isDm = message.StartsWith("/dm ", StringComparison.OrdinalIgnoreCase);
+                bool isPassword = message.StartsWith("/password ", StringComparison.OrdinalIgnoreCase);
                 Console.WriteLine(isDm
                     ? $"Received DM from {username}"
-                    : $"Received from {username} in room '{activeRoom.Name}': {message}");
+                    : isPassword
+                        ? $"Received password change from {username}"
+                        : $"Received from {username} in room '{activeRoom.Name}': {message}");
 
                 if (!PassesRateLimit(clientInfo, activeRoom, ws)) continue;
-
-                //no more txt logs.
-                //if (!isDm) LogMessage(clientInfo.Username, activeRoom.Name, message);
 
                 if (message.StartsWith("/"))
                 {
@@ -369,6 +369,55 @@ static partial class TCPServer
                             { SendSys(ws, "Usage: /dm username message"); break; }
                             SendDirectMessage(dmParts[0], dmParts[1], clientInfo, ws);
                             break;
+
+                        case "/password":
+                            {
+                                var pwParts = parameter.Split('|');
+                                if (pwParts.Length != 2)
+                                {
+                                    SendJson(ws, new { t = "password_err", body = "Invalid password request." });
+                                    break;
+                                }
+
+                                string oldPw, newPw;
+                                try
+                                {
+                                    oldPw = Encoding.UTF8.GetString(Convert.FromBase64String(pwParts[0]));
+                                    newPw = Encoding.UTF8.GetString(Convert.FromBase64String(pwParts[1]));
+                                }
+                                catch (FormatException)
+                                {
+                                    SendJson(ws, new { t = "password_err", body = "Invalid encoding." });
+                                    break;
+                                }
+
+                                if (oldPw.Length == 0 || newPw.Length == 0)
+                                {
+                                    SendJson(ws, new { t = "password_err", body = "All fields required." });
+                                    break;
+                                }
+                                if (newPw.Length < 4)
+                                {
+                                    SendJson(ws, new { t = "password_err", body = "New password too short (min 4 chars)." });
+                                    break;
+                                }
+                                if (newPw == oldPw)
+                                {
+                                    SendJson(ws, new { t = "password_err", body = "New password must differ from current." });
+                                    break;
+                                }
+
+                                if (UpdatePassword(clientInfo.Username, oldPw, newPw))
+                                {
+                                    DeleteAllSessionsForUser(clientInfo.Username, clientInfo.SessionToken);
+                                    SendJson(ws, new { t = "password_ok" });
+                                }
+                                else
+                                {
+                                    SendJson(ws, new { t = "password_err", body = "Current password is incorrect." });
+                                }
+                                break;
+                            }
 
                         case "/users": ListUsers(ws, username == "admin"); break;
 

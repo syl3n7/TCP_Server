@@ -32,13 +32,25 @@ static partial class TCPServer
     {
         if (string.IsNullOrEmpty(token)) return null;
         if (!sessions.TryGetValue(token, out var s)) return null;
-        if (s.ExpiresAt < DateTime.UtcNow) { sessions.TryRemove(token, out _); return null; } 
+        if (s.ExpiresAt < DateTime.UtcNow) { sessions.TryRemove(token, out _); return null; }
         return s;
     }
 
     static void DeleteSession(string? token)
     {
-        if (!string.IsNullOrEmpty(token)) sessions.TryRemove(token, out _);  
+        if (!string.IsNullOrEmpty(token)) sessions.TryRemove(token, out _);
+    }
+
+    static void DeleteAllSessionsForUser(string username, string? exceptToken = null)
+    {
+        foreach (var kv in sessions)
+        {
+            if (kv.Value.Username.Equals(username, StringComparison.OrdinalIgnoreCase) &&
+                kv.Key != exceptToken)
+            {
+                sessions.TryRemove(kv.Key, out _);
+            }
+        }
     }
 
     static void StartSessionCleanup()

@@ -51,6 +51,12 @@ static partial class TCPServer
                 case "join":     return $"/join {Get("room")}";
                 case "leave":    return $"/leave {Get("room")}";
                 case "dm":       return $"/dm {Get("to")} {Get("body")}";
+                case "password": //brackets so that the local declarations work :-)
+                    {
+                        string pwOld = Convert.ToBase64String(Encoding.UTF8.GetBytes(Get("old")));
+                        string pwNew = Convert.ToBase64String(Encoding.UTF8.GetBytes(Get("new")));
+                        return $"/password {pwOld}|{pwNew}";
+                    }
                 case "history": return $"/history {Get("conv")}";
                 case "typing":
                     string trm = Get("room");
