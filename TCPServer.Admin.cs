@@ -116,7 +116,6 @@ static partial class TCPServer
         help.AppendLine("/list-rooms - List all available chat rooms");
         help.AppendLine("/dm [username] [message] - Send a direct message to a user");
         help.AppendLine("/users - List users in your current room");
-        help.AppendLine("/who - List everyone who is online");
 
         if (isAdmin)
         {
@@ -127,7 +126,6 @@ static partial class TCPServer
             help.AppendLine("/system - Show full system dashboard");
             help.AppendLine("/ban [username] [minutes] - Ban a user for a specified number of minutes");
             help.AppendLine("/synth-test [clients] [rooms_csv] [msgs] - Synthetic load test");
-            help.AppendLine("  e.g. /synth-test 128 1,2,4,8 5 - 128 clients, 4 phases, 5 msgs each");
         }
 
         SendSys(ws, help.ToString());
