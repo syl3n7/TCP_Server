@@ -293,11 +293,13 @@ static partial class TCPServer
     }
     static string HashPassword(string password, string salt)
     {
-        using (SHA256 sha256 = SHA256.Create())
-        {
-            byte[] bytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(password + salt));
-            return BitConverter.ToString(bytes).Replace("-", "").ToLower();
-        }
+        byte[] saltBytes = Convert.FromBase64String(salt);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(
+            password, saltBytes,
+            iterations: 600_000,
+            HashAlgorithmName.SHA256,
+            outputLength: 32);
+        return Convert.ToBase64String(hash);
     }
     static bool ValidateUserFromDatabase(string username, string password)
     {
@@ -320,7 +322,9 @@ static partial class TCPServer
                             string salt = reader.GetString("salt");
                             string computedHash = HashPassword(password, salt);
 
-                            return storedHash == computedHash;
+                            return CryptographicOperations.FixedTimeEquals(
+                                Encoding.UTF8.GetBytes(storedHash),
+                                Encoding.UTF8.GetBytes(computedHash));
                         }
                     }
                 }
