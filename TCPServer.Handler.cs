@@ -88,6 +88,12 @@ static partial class TCPServer
                 && upgrade.Equals("websocket", StringComparison.OrdinalIgnoreCase)
                 && req.Headers.TryGetValue("sec-websocket-key", out var wsKey))
             {
+                if (!OriginAllowed(req.Headers))
+                {
+                    Console.WriteLine($"WS rejected (foreign origin) from {clientIp}");
+                    WriteHttpResponse(sslStream, 403, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("Forbidden\n"));
+                    return;
+                }
                 Console.WriteLine($"WS connect from {clientIp}");
                 WriteSwitchingProtocols(sslStream, ComputeAccept(wsKey));
                 ws = WebSocket.CreateFromStream(
@@ -620,6 +626,18 @@ static partial class TCPServer
             if (colon > 0) headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
         }
         return new HttpRequest(method, path, headers);
+    }
+
+    // Blocks other websites from opening sockets in a visitor's browser.
+    // Browsers always send Origin; non-browser clients (synth test) may omit it.
+    static bool OriginAllowed(Dictionary<string, string> headers)
+    {
+        if (!headers.TryGetValue("origin", out var origin)) return true;
+        // Caddy may rewrite Host for HTTPS upstreams, so prefer X-Forwarded-Host
+        if (!headers.TryGetValue("x-forwarded-host", out var host) && !headers.TryGetValue("host", out host))
+            return false;
+        return Uri.TryCreate(origin, UriKind.Absolute, out var uri)
+            && uri.Authority.Equals(host, StringComparison.OrdinalIgnoreCase);
     }
 
     static string ComputeAccept(string key)
