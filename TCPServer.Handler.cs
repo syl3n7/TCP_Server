@@ -39,13 +39,15 @@ static partial class TCPServer
                 return;
             }
 
-            //ip extraction from headers
-            if (req.Headers.TryGetValue("x-real-ip", out var xri) && !string.IsNullOrWhiteSpace(xri))
-                clientIp = xri;
-            else if (req.Headers.TryGetValue("x-forwarded-for", out var xff) && !string.IsNullOrWhiteSpace(xff))
-                clientIp = xff.Split(',')[0].Trim();
+            // Client IP: only trust X-Forwarded-For (Caddy overwrites it; X-Real-IP passes through from the client)
+            bool throttled = true;
+            if (req.Headers.TryGetValue("x-forwarded-for", out var xff) && !string.IsNullOrWhiteSpace(xff))
+                clientIp = xff.Split(',')[^1].Trim();
             else if (tcpClient.Client.RemoteEndPoint is IPEndPoint ep)
+            {
                 clientIp = ep.Address.ToString();
+                throttled = !IPAddress.IsLoopback(ep.Address); // local synth test
+            }
 
             if (req.Method == "GET" && (req.Path == "/" || req.Path == "/index.html"))
             {
@@ -127,8 +129,14 @@ static partial class TCPServer
                             }
                         }
 
-                        if (ValidateUserFromDatabase(user, password))
+                        var wait = throttled ? authThrottle.Begin(clientIp, user) : TimeSpan.Zero;
+                        if (wait > TimeSpan.Zero)
                         {
+                            SendErr(ws, ThrottleMessage(wait));
+                        }
+                        else if (ValidateUserFromDatabase(user, password))
+                        {
+                            authThrottle.Succeeded(clientIp, user);
                             isAuthenticated = true;
                             username = user;
 
@@ -166,13 +174,20 @@ static partial class TCPServer
                         string user = parts[^2];
                         string password = parts[^1];
 
-                        if (!isSetup && SetupRequired())
+                        // Register and setup are limited per IP only
+                        var wait = throttled ? authThrottle.Begin(clientIp, null) : TimeSpan.Zero;
+                        if (wait > TimeSpan.Zero)
+                        {
+                            SendErr(ws, ThrottleMessage(wait));
+                        }
+                        else if (!isSetup && SetupRequired())
                         {
                             SendErr(ws, "Registration is closed until server setup is done");
                         }
                         else if (isSetup ? CreateFirstAdmin(parts[0], user, password)
                                          : RegisterUserToDatabase(user, password))
                         {
+                            authThrottle.Succeeded(clientIp, null);
                             isAuthenticated = true;
                             username = user;
 
@@ -443,8 +458,14 @@ static partial class TCPServer
                                     break;
                                 }
 
-                                if (UpdatePassword(clientInfo.Username, oldPw, newPw))
+                                var pwWait = throttled ? authThrottle.Begin(clientIp, clientInfo.Username) : TimeSpan.Zero;
+                                if (pwWait > TimeSpan.Zero)
                                 {
+                                    SendJson(ws, new { t = "password_err", body = ThrottleMessage(pwWait) });
+                                }
+                                else if (UpdatePassword(clientInfo.Username, oldPw, newPw))
+                                {
+                                    authThrottle.Succeeded(clientIp, clientInfo.Username);
                                     DeleteAllSessionsForUser(clientInfo.Username, clientInfo.SessionToken);
                                     SendJson(ws, new { t = "password_ok" });
                                 }
