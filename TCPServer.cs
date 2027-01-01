@@ -25,6 +25,9 @@ static partial class TCPServer
         // Initialize database and create tables if they don't exist
         InitializeDatabase();
 
+        if (SetupRequired())
+            Console.WriteLine($"SETUP REQUIRED - registration locked. Setup token: {setupToken}");
+
         //session cleanup 
         StartSessionCleanup();
 

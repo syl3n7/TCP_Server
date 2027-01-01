@@ -41,6 +41,7 @@ static partial class TCPServer
             {
                 case "login":    return $"/login {Get("user")}:{Get("pass")}";
                 case "register": return $"/register {Get("user")}:{Get("pass")}";
+                case "setup":    return $"/setup {Get("token")}:{Get("user")}:{Get("pass")}";
                 case "resume": return $"/resume {Get("token")}";
                 case "logout": return "/logout";
                 case "who":    return "/who";

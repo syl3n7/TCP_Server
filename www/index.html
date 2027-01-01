@@ -25,9 +25,14 @@
         <label for="pass">Password</label>
         <input id="pass" type="password" autocomplete="current-password">
       </div>
+      <div class="login-field" id="setupField" hidden>
+        <label for="setupToken">Setup token (from server log)</label>
+        <input id="setupToken" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </div>
       <div class="login-actions">
-        <button class="primary" onclick="connect('login')">Login</button>
-        <button onclick="connect('register')">Register</button>
+        <button class="primary" id="loginBtn" onclick="connect('login')">Login</button>
+        <button id="registerBtn" onclick="connect('register')">Register</button>
+        <button class="primary" id="setupBtn" onclick="connect('setup')" hidden>Create admin</button>
       </div>
       <div class="login-status" id="loginStatus"></div>
       <div class="login-footer">

@@ -9,4 +9,5 @@ class Evt
     public string? Token { get; set; }
     public string? User { get; set; }
     public long? Id { get; set; }
+    public bool? Admin { get; set; }
 }

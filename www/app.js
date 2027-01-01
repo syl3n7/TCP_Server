@@ -14,6 +14,8 @@ const statusText = document.getElementById('statusText');
 const loginScreen = document.getElementById('loginScreen');
 const appScreen = document.getElementById('appScreen');
 const loginStatus = document.getElementById('loginStatus');
+let isAdmin = false;
+let setupRequired = false;
 
 const roomConvKey = room => 'room:' + room.toLowerCase();
 const dmConvKey = (a, b) => {
@@ -66,7 +68,7 @@ const COMMANDS = [
 let suggestIndex = 0;
 
 function visibleCommands() {
-  return COMMANDS.filter(c => !c.admin || currentUser === 'admin');
+  return COMMANDS.filter(c => !c.admin || isAdmin);
 }
 
 function updateSuggest() {
@@ -116,7 +118,7 @@ function openCommandModal() {
   const el = document.getElementById('commandList');
   el.innerHTML = '';
   const users = COMMANDS.filter(c => !c.admin);
-  const admins = COMMANDS.filter(c => c.admin && currentUser === 'admin');
+  const admins = COMMANDS.filter(c => c.admin && isAdmin);
   addCommandGroup(el, 'User Commands', users);
   if (admins.length) addCommandGroup(el, 'Admin Commands', admins);
   document.getElementById('commandModal').hidden = false;
@@ -866,7 +868,7 @@ function renderJson(m) {
       const isFirst = !tabs.has(roomKey(m.room));
       const tab = roomTab(m.room);
       activate(tab.key);
-      if (isFirst && currentUser === 'admin' && !tabs.has('system')) {
+      if (isFirst && isAdmin && !tabs.has('system')) {
         makeTab('system', 'system', '⚙ System', null);
       }
       const key = roomKey(m.room);
@@ -912,7 +914,9 @@ function renderJson(m) {
     case 'sysinfo': return renderSystemInfo(m);
     case 'ok': {
       const what = m.body || '';
+      if (what === 'login' || what === 'register' || what === 'resume') isAdmin = !!m.admin;
       if (what === 'login' || what === 'register') {
+        setSetupMode(false);
         if (m.token && m.user) saveSession(m.user, m.token);
         onAuthSuccess(m.user);
         return;
@@ -1018,7 +1022,8 @@ function connect(mode, opts = {}) {
     if (mode === 'resume') {
       thisWs.send(JSON.stringify({ t: 'resume', token }));
     } else {
-      thisWs.send(JSON.stringify({ t: mode, user: actualUser, pass: actualPass }));
+      const code = document.getElementById('setupToken').value.trim();
+      thisWs.send(JSON.stringify({ t: mode, user: actualUser, pass: actualPass, token: code }));
     }
   };
   thisWs.onmessage = e => { if (ws === thisWs) appendMessage(e.data); };
@@ -1175,13 +1180,26 @@ document.addEventListener('keydown', e => {
 });
 document.getElementById('pass').addEventListener('keydown', e => {
   if (e.key === 'Enter') {
-    connect('login', { user: document.getElementById('user').value, pass: document.getElementById('pass').value });
+    connect(setupRequired ? 'setup' : 'login', { user: document.getElementById('user').value, pass: document.getElementById('pass').value });
   }
 });
 document.getElementById('roomName').addEventListener('keydown', e => { if (e.key === 'Enter') joinRoom(); });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !document.getElementById('passwordModal').hidden) closePasswordModal();
 });
+
+/* ---------- first-run setup ---------- */
+function setSetupMode(on) {
+  setupRequired = on;
+  document.getElementById('setupField').hidden = !on;
+  document.getElementById('setupBtn').hidden = !on;
+  document.getElementById('loginBtn').hidden = on;
+  document.getElementById('registerBtn').hidden = on;
+}
+fetch('/setup-status', { cache: 'no-store' })
+  .then(r => r.json())
+  .then(s => setSetupMode(!!s.required))
+  .catch(() => {});
 
 /* ---------- init ---------- */
 resetTabs();

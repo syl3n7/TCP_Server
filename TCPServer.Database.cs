@@ -247,31 +247,10 @@ static partial class TCPServer
                     command.ExecuteNonQuery();
                 }
 
-                // Check if admin user exists, if not create it
-                string checkAdminSql = "SELECT COUNT(*) FROM users WHERE username = 'admin'";
-                using (var command = new MySqlCommand(checkAdminSql, connection))
+                using (var command = new MySqlCommand(
+                    "CREATE TABLE IF NOT EXISTS admins (username VARCHAR(50) NOT NULL PRIMARY KEY)", connection))
                 {
-                    long adminCount = Convert.ToInt64(command.ExecuteScalar());
-                    if (adminCount == 0)
-                    {
-                        // Create default admin user
-                        string salt = GenerateSalt();
-                        string passwordHash = HashPassword("senha123", salt);
-
-                        string insertAdminSql = @"
-                            INSERT INTO users (username, password_hash, salt)
-                            VALUES (@username, @passwordHash, @salt)";
-
-                        using (var insertCommand = new MySqlCommand(insertAdminSql, connection))
-                        {
-                            insertCommand.Parameters.AddWithValue("@username", "admin");
-                            insertCommand.Parameters.AddWithValue("@passwordHash", passwordHash);
-                            insertCommand.Parameters.AddWithValue("@salt", salt);
-                            insertCommand.ExecuteNonQuery();
-                        }
-
-                        Console.WriteLine("Default admin user created");
-                    }
+                    command.ExecuteNonQuery();
                 }
 
                 Console.WriteLine("Database initialization completed");

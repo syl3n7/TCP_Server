@@ -53,6 +53,13 @@ static partial class TCPServer
                 return;
             }
 
+            if (req.Method == "GET" && req.Path == "/setup-status")
+            {
+                WriteHttpResponse(sslStream, 200, "application/json",
+                    Encoding.UTF8.GetBytes(SetupRequired() ? "{\"required\":true}" : "{\"required\":false}"));
+                return;
+            }
+
             if (req.Method == "GET" && req.Path == "/healthz")
             {
                 WriteHttpResponse(sslStream, 200, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("ok\n"));
@@ -138,6 +145,7 @@ static partial class TCPServer
                             {
                                 T = "ok",
                                 Body = "login",
+                                Admin = IsAdmin(username),
                                 User = username,
                                 Token = session.Token,
                                 Ts = DateTime.UtcNow.ToString("o")
@@ -149,15 +157,21 @@ static partial class TCPServer
                         }
                     }
                 }
-                else if (message.StartsWith("/register "))
+                else if (message.StartsWith("/register ") || message.StartsWith("/setup "))
                 {
-                    string[] parts = message.Substring(10).Trim().Split(':');
-                    if (parts.Length == 2)
+                    bool isSetup = message.StartsWith("/setup ");
+                    string[] parts = message.Substring(message.IndexOf(' ') + 1).Trim().Split(':');
+                    if (parts.Length == (isSetup ? 3 : 2))
                     {
-                        string user = parts[0];
-                        string password = parts[1];
+                        string user = parts[^2];
+                        string password = parts[^1];
 
-                        if (RegisterUserToDatabase(user, password))
+                        if (!isSetup && SetupRequired())
+                        {
+                            SendErr(ws, "Registration is closed until server setup is done");
+                        }
+                        else if (isSetup ? CreateFirstAdmin(parts[0], user, password)
+                                         : RegisterUserToDatabase(user, password))
                         {
                             isAuthenticated = true;
                             username = user;
@@ -175,6 +189,7 @@ static partial class TCPServer
                             {
                                 T = "ok",
                                 Body = "register",
+                                Admin = IsAdmin(username),
                                 User = username,
                                 Token = session.Token,
                                 Ts = DateTime.UtcNow.ToString("o")
@@ -182,7 +197,7 @@ static partial class TCPServer
                         }
                         else
                         {
-                            SendErr(ws, "Registration failed: username may already exist");
+                            SendErr(ws, isSetup ? "Setup failed: wrong token or username taken" : "Registration failed: username may already exist");
                         }
                     }
                 }
@@ -207,6 +222,7 @@ static partial class TCPServer
                         {
                             T = "ok",
                             Body = "resume",
+                            Admin = IsAdmin(username),
                             User = username,
                             Ts = DateTime.UtcNow.ToString("o")
                         });
@@ -283,7 +299,7 @@ static partial class TCPServer
                     switch (command)
                     {
                         case "/synth-test":
-                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
+                            if (!IsAdmin(username)) { SendSys(ws, "Permission denied: Admin access required"); break; }
                             var cfg = new SynthConfig();
                             {
                                 var args = parameter.Length > 0
@@ -327,7 +343,7 @@ static partial class TCPServer
                             { IsBackground = true, Name = "synth-test" }.Start();
                             break;
 
-                        case "/help": SendHelpMessage(ws, username == "admin"); break;
+                        case "/help": SendHelpMessage(ws, IsAdmin(username)); break;
 
                         case "/quit":
                         case "/logout":
@@ -363,7 +379,7 @@ static partial class TCPServer
                             break;
 
                         case "/system":
-                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
+                            if (!IsAdmin(username)) { SendSys(ws, "Permission denied: Admin access required"); break; }
                             SendSystemInfo(ws);
                             break;
 
@@ -443,35 +459,35 @@ static partial class TCPServer
                                 break;
                             }
 
-                        case "/users": ListUsers(ws, username == "admin"); break;
+                        case "/users": ListUsers(ws, IsAdmin(username)); break;
 
                         case "/who": SendOnline(ws); break;
 
                         case "/kick":
-                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
+                            if (!IsAdmin(username)) { SendSys(ws, "Permission denied: Admin access required"); break; }
                             if (string.IsNullOrWhiteSpace(parameter)) { SendSys(ws, "Usage: /kick username"); break; }
                             KickUser(parameter, ws);
                             break;
 
                         case "/delete-room":
-                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
+                            if (!IsAdmin(username)) { SendSys(ws, "Permission denied: Admin access required"); break; }
                             if (string.IsNullOrWhiteSpace(parameter)) { SendSys(ws, "Usage: /delete-room roomName"); break; }
                             DeleteRoom(parameter, ws);
                             break;
 
                         case "/broadcast":
-                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
+                            if (!IsAdmin(username)) { SendSys(ws, "Permission denied: Admin access required"); break; }
                             if (string.IsNullOrWhiteSpace(parameter)) { SendSys(ws, "Usage: /broadcast message"); break; }
                             BroadcastGlobal(parameter, ws);
                             break;
 
                         case "/server-status":
-                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
+                            if (!IsAdmin(username)) { SendSys(ws, "Permission denied: Admin access required"); break; }
                             SendServerStatus(ws);
                             break;
 
                         case "/ban":
-                            if (username != "admin") { SendSys(ws, "Permission denied: Admin access required"); break; }
+                            if (!IsAdmin(username)) { SendSys(ws, "Permission denied: Admin access required"); break; }
                             string[] banParams = parameter.Split(' ', 2);
                             if (banParams.Length < 2) { SendSys(ws, "Usage: /ban username minutes"); break; }
                             if (!int.TryParse(banParams[1], out int minutes) || minutes <= 0)

@@ -151,7 +151,7 @@ static partial class TCPServer
             return;
         }
 
-        if (username.Equals("admin", StringComparison.OrdinalIgnoreCase))
+        if (IsAdmin(username))
         {
             SendErr(ws, "Cannot kick the admin user.");
             return;
@@ -264,7 +264,7 @@ static partial class TCPServer
     }
     static void BanUser(string username, int minutes, WebSocket ws)
     {
-        if (username.Equals("admin", StringComparison.OrdinalIgnoreCase))
+        if (IsAdmin(username))
         {
             SendErr(ws, "Cannot ban the admin user.");
             return;
