@@ -75,19 +75,6 @@ static partial class TCPServer
         }
         catch (JsonException) { return ""; }   // was: return line — now text is dead
     }
-    static void LogMessage(string username, string roomName, string message)
-    {
-        try
-        {
-            string logEntry = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} | {username} | {roomName} | {message}";
-            File.AppendAllText("chat_log.txt", logEntry + Environment.NewLine);
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error logging message: {ex.Message}");
-        }
-    }
-
     internal static void SendSys(WebSocket ws, string body, string? room = null)
     {
         SendJson(ws, new Evt { T = "sys", Room = room, Body = body, Ts = DateTime.UtcNow.ToString("o") });

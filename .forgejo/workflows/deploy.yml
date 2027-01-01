@@ -179,7 +179,7 @@ jobs:
           fi
 
           # Keep files that live only on the LXC when this deploy did not provide them
-          for f in db_config.json server_certificate.pfx chat_log.txt; do
+          for f in db_config.json server_certificate.pfx; do
             if [ ! -e "$STAGE/$f" ] && [ -e "$APP_DIR/$f" ]; then
               cp -p "$APP_DIR/$f" "$STAGE/$f"
             fi

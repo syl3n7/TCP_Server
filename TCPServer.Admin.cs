@@ -231,7 +231,7 @@ static partial class TCPServer
         }
 
         SendSys(ws, $"Broadcast sent: {message}");
-        Console.WriteLine($"Admin broadcast: {message}");
+        Console.WriteLine("Admin broadcast sent");
     }
     static void SendServerStatus(WebSocket ws)
     {

@@ -279,14 +279,10 @@ static partial class TCPServer
                     continue;
                 }
 
-                // DMs and passwords are private: keep their text out of the console and the chat log.
-                bool isDm = message.StartsWith("/dm ", StringComparison.OrdinalIgnoreCase);
-                bool isPassword = message.StartsWith("/password ", StringComparison.OrdinalIgnoreCase);
-                Console.WriteLine(isDm
-                    ? $"Received DM from {username}"
-                    : isPassword
-                        ? $"Received password change from {username}"
-                        : $"Received from {username} in room '{activeRoom.Name}': {message}");
+                // Never log message text or command arguments: metadata only
+                Console.WriteLine(message.StartsWith("/")
+                    ? $"Command {message.Split((char[]?)null, 2)[0]} from {username}"
+                    : $"Message from {username} in room '{activeRoom.Name}'");
 
                 if (!PassesRateLimit(clientInfo, activeRoom, ws)) continue;
 
