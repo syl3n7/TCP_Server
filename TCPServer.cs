@@ -50,8 +50,22 @@ static partial class TCPServer
         {
             TcpClient client = server.AcceptTcpClient();
             
-            Thread clientThread = new Thread(new ParameterizedThreadStart(HandleSecureClient));
-            clientThread.Start(new SecureClientState { Client = client, Certificate = serverCertificate });
+            // Loopback (synth test, health check) is exempt from the limits
+            bool local = client.Client.RemoteEndPoint is IPEndPoint remote && IPAddress.IsLoopback(remote.Address);
+            if (!local && Volatile.Read(ref liveConnections) >= MaxConnections)
+            {
+                client.Close();
+                continue;
+            }
+            if (!local) Interlocked.Increment(ref liveConnections);
+
+            var clientState = new SecureClientState { Client = client, Certificate = serverCertificate };
+            Thread clientThread = new Thread(() =>
+            {
+                try { HandleSecureClient(clientState); }
+                finally { if (!local) Interlocked.Decrement(ref liveConnections); }
+            });
+            clientThread.Start();
         }
     }
 

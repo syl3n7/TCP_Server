@@ -20,11 +20,16 @@ static partial class TCPServer
         string? username = null;
         bool isAuthenticated = false;
         ClientInfo? clientInfo = null;
+        Timer? authDeadline = null;
+        string? countedIp = null;
         string clientIp = "unknown";
 
         try
         {
             tcpClient.SendTimeout = 5000;
+            // Hard deadline covering TLS, HTTP headers and login; trickling bytes does not extend it
+            if (tcpClient.Client.RemoteEndPoint is IPEndPoint peer && !IPAddress.IsLoopback(peer.Address))
+                authDeadline = new Timer(_ => tcpClient.Close(), null, AuthTimeout, Timeout.InfiniteTimeSpan);
             sslStream = new SslStream(tcpClient.GetStream(), false);
             sslStream.AuthenticateAsServer(
                 clientState.Certificate,
@@ -47,6 +52,16 @@ static partial class TCPServer
             {
                 clientIp = ep.Address.ToString();
                 throttled = !IPAddress.IsLoopback(ep.Address); // local synth test
+            }
+
+            if (throttled)
+            {
+                if (!TryAddIpConnection(clientIp))
+                {
+                    Console.WriteLine($"Connection limit reached for {clientIp}");
+                    return;
+                }
+                countedIp = clientIp;
             }
 
             if (req.Method == "GET" && (req.Path == "/" || req.Path == "/index.html"))
@@ -254,6 +269,7 @@ static partial class TCPServer
             }
 
             if (clientInfo == null) return;
+            authDeadline?.Dispose(); // logged in: no more deadline
 
             lock (clientLock) { clients.Add(tcpClient); }
             Console.WriteLine($"Client {username} authenticated and joined general room. Total clients: {clients.Count}");
@@ -536,6 +552,8 @@ static partial class TCPServer
         }
         finally
         {
+            authDeadline?.Dispose();
+            if (countedIp != null) RemoveIpConnection(countedIp);
             if (clientInfo != null)
             {
                 lock (roomsLock)
