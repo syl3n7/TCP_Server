@@ -114,7 +114,7 @@ static partial class TCPServer
             }
 
             // ---- WebSocket application layer (same protocol as before) ----
-            var reader = new MessageReader(ws);
+            var reader = new MessageReader(ws, limitFlood: throttled);
 
             // Authentication loop
             while (!isAuthenticated)
@@ -322,6 +322,8 @@ static partial class TCPServer
                     : $"Message from {username} in room '{activeRoom.Name}'");
 
                 if (!PassesRateLimit(clientInfo, activeRoom, ws)) continue;
+
+                if (message.Length > 2000) { SendErr(ws, "Message too long (max 2000 characters)"); continue; }
 
                 if (message.StartsWith("/"))
                 {
