@@ -195,6 +195,13 @@ static partial class TCPServer
                         string user = parts[^2];
                         string password = parts[^1];
 
+                        var problem = UsernameProblem(user) ?? PasswordProblem(password);
+                        if (problem != null)
+                        {
+                            SendErr(ws, problem);
+                            continue;
+                        }
+
                         // Register and setup are limited per IP only
                         var wait = throttled ? authThrottle.Begin(clientIp, null) : TimeSpan.Zero;
                         if (wait > TimeSpan.Zero)
@@ -471,9 +478,10 @@ static partial class TCPServer
                                     SendJson(ws, new { t = "password_err", body = "All fields required." });
                                     break;
                                 }
-                                if (newPw.Length < 4)
+                                var pwProblem = PasswordProblem(newPw);
+                                if (pwProblem != null)
                                 {
-                                    SendJson(ws, new { t = "password_err", body = "New password too short (min 4 chars)." });
+                                    SendJson(ws, new { t = "password_err", body = pwProblem });
                                     break;
                                 }
                                 if (newPw == oldPw)

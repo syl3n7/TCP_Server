@@ -1072,7 +1072,7 @@ function submitPasswordChange() {
 
   if (!oldPw || !newPw || !confirm) { st.textContent = 'All fields required.'; return; }
   if (newPw !== confirm) { st.textContent = 'New passwords do not match.'; return; }
-  if (newPw.length < 4) { st.textContent = 'New password too short (min 4 chars).'; return; }
+  if (newPw.length < 8) { st.textContent = 'New password too short (min 8 chars).'; return; }
   if (newPw === oldPw) { st.textContent = 'New password must differ from current.'; return; }
 
   st.textContent = 'Sending…';
