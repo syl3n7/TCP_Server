@@ -932,6 +932,7 @@ function renderJson(m) {
       }
       return;
     }
+    case 'slow': return slowDown(m.retry);
     case 'err': {
       if (body === 'invalid_token' || body === 'banned') {
         stopReconnect();
@@ -1166,7 +1167,31 @@ function sendCommand(body) {
   // commands work from any tab; without a room the server uses your active channel
   sendJson({ t: 'msg', room: tab && tab.kind === 'room' ? tab.room : undefined, body });
 }
+/* ---------- slow down ---------- */
+let slowUntil = 0;
+let slowTimer = null;
+let lastSent = { text: '', at: 0 };
+
+function tickSlow() {
+  const left = Math.ceil((slowUntil - Date.now()) / 1000);
+  const notice = document.getElementById('slowNotice');
+  notice.hidden = left <= 0;
+  document.getElementById('sendBtn').disabled = left > 0;
+  if (left > 0) notice.textContent = `🧊 Chill out! You're sending too fast. Wait ${left}s`;
+  else { clearInterval(slowTimer); slowTimer = null; }
+}
+
+function slowDown(seconds) {
+  slowUntil = Math.max(slowUntil, Date.now() + seconds * 1000);
+  const inp = document.getElementById('msg');
+  // give back the message the server just refused
+  if (!inp.value && Date.now() - lastSent.at < 2000) inp.value = lastSent.text;
+  if (!slowTimer) slowTimer = setInterval(tickSlow, 250);
+  tickSlow();
+}
+
 function sendMsg() {
+  if (Date.now() < slowUntil) return; // keep the draft
   const inp = document.getElementById('msg');
   const t = inp.value.trim();
   if (!t) return;
@@ -1180,6 +1205,7 @@ function sendMsg() {
   } else {
     return appendLine('* open a channel or a conversation first', 'err');
   }
+  lastSent = { text: t, at: Date.now() };
   inp.value = '';
   inp.focus();
 }

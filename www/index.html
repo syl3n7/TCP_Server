@@ -105,9 +105,10 @@
         <div class="composer-area">
           <div class="composer-suggest" id="composerSuggest" hidden></div>
           <div class="typing-indicator" id="typingIndicator"></div>
+          <div class="slow-notice" id="slowNotice" role="status" hidden></div>
           <div class="composer">
             <input id="msg" maxlength="2000" placeholder="Type a message or command…" autocomplete="off">
-            <button class="primary" data-action="send">Send</button>
+            <button class="primary" id="sendBtn" data-action="send">Send</button>
           </div>
         </div>
       </main>

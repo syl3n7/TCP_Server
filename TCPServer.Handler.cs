@@ -114,7 +114,8 @@ static partial class TCPServer
             }
 
             // ---- WebSocket application layer (same protocol as before) ----
-            var reader = new MessageReader(ws, limitFlood: throttled);
+            var reader = new MessageReader(ws, limitFlood: throttled,
+                onSlowDown: secs => SendJson(ws, new { t = "slow", retry = secs }));
 
             // Authentication loop
             while (!isAuthenticated)
