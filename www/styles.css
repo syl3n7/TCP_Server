@@ -1107,3 +1107,7 @@ body[data-active-tab="system"] .composer-area {
   text-align: center;
   padding: 12px;
 }
+
+#commandCard {
+  max-width: 520px;
+}

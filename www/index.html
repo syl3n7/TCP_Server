@@ -32,10 +32,10 @@
         <input id="setupToken" autocomplete="off" autocapitalize="off" spellcheck="false">
       </div>
       <div class="login-actions">
-        <button class="primary" id="loginBtn" onclick="connect('login')">Login</button>
-        <button id="registerBtn" onclick="onRegisterClick()">Register</button>
-        <button id="backBtn" onclick="setRegisterMode(false)" hidden>Back to login</button>
-        <button class="primary" id="setupBtn" onclick="connect('setup')" hidden>Create admin</button>
+        <button class="primary" id="loginBtn" data-action="login">Login</button>
+        <button id="registerBtn" data-action="register">Register</button>
+        <button id="backBtn" data-action="back" hidden>Back to login</button>
+        <button class="primary" id="setupBtn" data-action="setup" hidden>Create admin</button>
       </div>
       <div class="login-status" id="loginStatus"></div>
       <div class="login-footer">
@@ -62,8 +62,8 @@
           <div class="channel-add">
             <input id="roomName" placeholder="channel name" autocomplete="off">
             <div class="btn-row">
-              <button id="joinBtn" onclick="joinRoom()">Join</button>
-              <button id="createBtn" onclick="createRoom()">Create</button>
+              <button id="joinBtn" data-action="join-room">Join</button>
+              <button id="createBtn" data-action="create-room">Create</button>
             </div>
           </div>
         </div>
@@ -76,15 +76,15 @@
         <div class="sidebar-section">
           <div class="section-title">Commands</div>
           <div class="commands">
-            <button onclick="sendCommand('/list-rooms')">/list-rooms</button>
-            <button onclick="sendCommand('/users')">/users</button>
-            <button onclick="sendCommand('/help')">/help</button>
-            <button onclick="openCommandModal()">All commands…</button>
+            <button data-action="list-rooms">/list-rooms</button>
+            <button data-action="users">/users</button>
+            <button data-action="help">/help</button>
+            <button data-action="commands">All commands…</button>
           </div>
         </div>
 
         <div class="user-chip-wrap">
-          <div class="user-chip" id="userChip" onclick="toggleAccountMenu(event)">
+          <div class="user-chip" id="userChip" data-action="account-menu">
             <div class="user-chip-avatar" id="userChipAvatar">?</div>
             <div class="user-chip-info">
               <div class="user-chip-name" id="userChipName">—</div>
@@ -93,8 +93,8 @@
             <div class="user-chip-menu-btn">⋯</div>
           </div>
           <div class="account-popover" id="accountPopover" hidden>
-            <button class="popover-btn" onclick="openPasswordModal()">Change Password</button>
-            <button class="popover-btn" onclick="logout()">Log Out</button>
+            <button class="popover-btn" data-action="password">Change Password</button>
+            <button class="popover-btn" data-action="logout">Log Out</button>
           </div>
         </div>
       </aside>
@@ -106,7 +106,7 @@
           <div class="typing-indicator" id="typingIndicator"></div>
           <div class="composer">
             <input id="msg" maxlength="2000" placeholder="Type a message or command…" autocomplete="off">
-            <button class="primary" onclick="sendMsg()">Send</button>
+            <button class="primary" data-action="send">Send</button>
           </div>
         </div>
       </main>
@@ -148,8 +148,8 @@
         <ul class="rules" id="pwConfirmRules" aria-live="polite"></ul>
       </div>
       <div class="login-actions">
-        <button onclick="closePasswordModal()">Cancel</button>
-        <button class="primary" onclick="submitPasswordChange()">Change Password</button>
+        <button data-action="close-password">Cancel</button>
+        <button class="primary" data-action="submit-password">Change Password</button>
       </div>
       <div class="login-status" id="pwStatus"></div>
     </div>
@@ -157,14 +157,14 @@
 
   <!-- ==================== COMMANDS MODAL ==================== -->
 <div class="login-screen" id="commandModal" hidden>
-  <div class="login-card" style="max-width: 520px;">
+  <div class="login-card" id="commandCard">
     <div class="login-brand">
       <span class="login-logo">⌘</span>
       <h1>Commands</h1>
     </div>
     <div id="commandList" class="command-list"></div>
     <div class="login-actions">
-      <button onclick="closeCommandModal()">Close</button>
+      <button data-action="close-commands">Close</button>
     </div>
   </div>
 </div>

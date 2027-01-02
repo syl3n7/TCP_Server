@@ -6,8 +6,7 @@ using System.Threading;
 
 static partial class TCPServer
 {
-    const int SESSION_IDLE_DAYS = 7;   // unused this long = expired
-    const int SESSION_MAX_DAYS = 30;   // hard limit, then password again
+    const int SESSION_IDLE_DAYS = 30;  // stays logged in while used at least this often
     static Timer? sessionCleanupTimer;
 
     static string GenerateToken()
@@ -28,7 +27,7 @@ static partial class TCPServer
             using var connection = new MySqlConnection(connectionString);
             connection.Open();
             using var cmd = new MySqlCommand(
-                $@"UPDATE sessions SET expires_at = LEAST(@idle, DATE_ADD(created_at, INTERVAL {SESSION_MAX_DAYS} DAY))
+                @"UPDATE sessions SET expires_at = @idle
                    WHERE token = @token AND expires_at > UTC_TIMESTAMP()", connection);
             cmd.Parameters.AddWithValue("@idle", DateTime.UtcNow.AddDays(SESSION_IDLE_DAYS));
             cmd.Parameters.AddWithValue("@token", HashToken(token));

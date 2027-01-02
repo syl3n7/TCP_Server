@@ -721,6 +721,11 @@ static partial class TCPServer
             $"Content-Type: {contentType}\r\n" +
             $"Content-Length: {body.Length}\r\n" +
             "Cache-Control: no-cache\r\n" +
+            // Only our own files may run or load; injected inline script is refused by the browser
+            "Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; " +
+                "base-uri 'none'; form-action 'self'; frame-ancestors 'none'\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Referrer-Policy: no-referrer\r\n" +
             "Connection: close\r\n" +
             "\r\n";
         byte[] hb = Encoding.ASCII.GetBytes(headers);

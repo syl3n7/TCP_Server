@@ -764,7 +764,7 @@ function renderSystemInfo(m) {
       <div class="sys-title">⚙ System Dashboard</div>
       <div class="sys-actions">
         <span class="sys-ts">${new Date(m.ts).toLocaleTimeString()}</span>
-        <button class="sys-refresh" onclick="sendJson({t:'msg',body:'/system'})">Refresh</button>
+        <button class="sys-refresh" data-action="refresh-system">Refresh</button>
       </div>
     </div>
 
@@ -848,6 +848,7 @@ function renderSystemInfo(m) {
   `;
 
   tab.logEl.innerHTML = html;
+  bindActions(tab.logEl);
   tab.logEl.classList.add('sys-dashboard-wrap');
 }
 
@@ -1258,6 +1259,32 @@ fetch('/setup-status', { cache: 'no-store' })
   .then(r => r.json())
   .then(s => setSetupMode(!!s.required))
   .catch(() => {});
+
+/* ---------- buttons (no inline handlers, so CSP can forbid them) ---------- */
+const actions = {
+  'login': () => connect('login'),
+  'register': () => onRegisterClick(),
+  'back': () => setRegisterMode(false),
+  'setup': () => connect('setup'),
+  'join-room': () => joinRoom(),
+  'create-room': () => createRoom(),
+  'list-rooms': () => sendCommand('/list-rooms'),
+  'users': () => sendCommand('/users'),
+  'help': () => sendCommand('/help'),
+  'commands': () => openCommandModal(),
+  'account-menu': e => toggleAccountMenu(e),
+  'password': () => openPasswordModal(),
+  'logout': () => logout(),
+  'send': () => sendMsg(),
+  'close-password': () => closePasswordModal(),
+  'submit-password': () => submitPasswordChange(),
+  'close-commands': () => closeCommandModal(),
+  'refresh-system': () => sendJson({ t: 'msg', body: '/system' }),
+};
+function bindActions(root) {
+  root.querySelectorAll('[data-action]').forEach(el => el.addEventListener('click', actions[el.dataset.action]));
+}
+bindActions(document);
 
 /* ---------- init ---------- */
 resetTabs();
