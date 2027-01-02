@@ -248,7 +248,15 @@ static partial class TCPServer
                 {
                     string token = message.Substring(8).Trim();
                     var sess = GetSession(token);
+                    bool isBanned = false;
                     if (sess != null)
+                        lock (bannedUsers)
+                            isBanned = bannedUsers.TryGetValue(sess.Username.ToLower(), out DateTime until) && until > DateTime.Now;
+                    if (isBanned)
+                    {
+                        SendErr(ws, "banned");
+                    }
+                    else if (sess != null)
                     {
                         TouchSession(token);
                         isAuthenticated = true;

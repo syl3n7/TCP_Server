@@ -923,6 +923,7 @@ function renderJson(m) {
         return;
       }
       if (what === 'resume') {
+        restoreTabs();
         onAuthSuccess(m.user);
         return;
       }
@@ -932,7 +933,8 @@ function renderJson(m) {
       return;
     }
     case 'err': {
-      if (body === 'invalid_token') {
+      if (body === 'invalid_token' || body === 'banned') {
+        stopReconnect();
         clearSession();
         if (ws) { ws.onclose = null; ws.close(); ws = null; }
         autoResumeAttempt = false;
@@ -991,13 +993,68 @@ function renderLine(raw) {
 }
 
 /* ---------- connection ---------- */
+/* ---------- auto-reconnect ---------- */
+let reconnectTimer = null;
+let reconnectTries = 0;
+let restore = null; // what was open when the connection dropped
+
+function stopReconnect() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  reconnectTries = 0;
+  restore = null;
+}
+
+function reconnectNow() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  const saved = loadSession();
+  if (!saved || !saved.token) { stopReconnect(); return showLogin('Please sign in.', true); }
+  currentUser = saved.user || currentUser;
+  connect('resume', { token: saved.token, silent: true });
+}
+
+function scheduleReconnect() {
+  if (!restore && tabs.size) {
+    const all = [...tabs.values()];
+    restore = {
+      rooms: all.filter(t => t.kind === 'room').map(t => t.room),
+      dms: all.filter(t => t.kind === 'dm').map(t => t.peer),
+      active: activeKey,
+    };
+  }
+  statusText.textContent = 'Reconnecting…';
+  if (appScreen.hidden) showLogin('Server unreachable, retrying…', true);
+  const delay = Math.min(30000, 1000 * 2 ** reconnectTries++) + Math.random() * 1000;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(reconnectNow, delay);
+}
+
+function restoreTabs() {
+  const r = restore;
+  reconnectTries = 0;
+  if (!r) return;
+  restore = null;
+  resetTabs(); // drop stale logs, history reloads from the server
+  setTimeout(() => {
+    r.rooms.filter(room => !tabs.has(roomKey(room))).forEach(room => sendJson({ t: 'join', room }));
+    r.dms.forEach(dmTab);
+    setTimeout(() => { if (tabs.has(r.active)) activate(r.active); }, 800);
+  }, 300);
+}
+
+// Coming back to the tab or regaining network: retry right away
+window.addEventListener('online', () => { if (reconnectTimer) reconnectNow(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && reconnectTimer) reconnectNow(); });
+
 function connect(mode, opts = {}) {
+  if (!opts.silent) stopReconnect();
   isAuthed = false;
   if (ws) {
     ws.onclose = null; ws.onmessage = null; ws.onerror = null;
     ws.close(); ws = null;
   }
-  resetTabs();
+  if (!opts.silent) resetTabs();
   rxBuf = '';
 
   const { user, pass, token } = opts;
@@ -1011,7 +1068,7 @@ function connect(mode, opts = {}) {
 
   currentUser = actualUser || '';
   autoResumeAttempt = mode === 'resume';
-  showLogin(mode === 'resume' ? 'Restoring session…' : 'Connecting…', false);
+  if (!opts.silent) showLogin(mode === 'resume' ? 'Restoring session…' : 'Connecting…', false);
 
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
   const thisWs = new WebSocket(proto + location.host + '/ws');
@@ -1032,16 +1089,15 @@ function connect(mode, opts = {}) {
     if (ws !== thisWs) return;
     flushPendingIfAny();
     setStatus(false);
+    const wasAuthed = isAuthed;
     isAuthed = false;
     ws = null;
     stopSystemRefresh();
-    if (autoResumeAttempt) {
-      clearSession();
-      autoResumeAttempt = false;
-      showLogin('Session expired. Please sign in.', true);
-    } else {
-      showLogin('Connection lost', true);
-    }
+    // A dropped connection never logs you out; only the server rejecting the token does
+    const resumable = wasAuthed || autoResumeAttempt || restore;
+    autoResumeAttempt = false;
+    if (resumable && loadSession()) scheduleReconnect();
+    else showLogin('Connection lost', true);
   };
   thisWs.onerror = () => { };
 }
@@ -1083,6 +1139,7 @@ function submitPasswordChange() {
 }
 
 function logout() {
+  stopReconnect();
   clearSession();
   stopSystemRefresh();
   const pop = document.getElementById('accountPopover');

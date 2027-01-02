@@ -151,6 +151,9 @@ static partial class TCPServer
             return;
         }
 
+        // Without this, auto-reconnect would bring a kicked user straight back
+        DeleteAllSessionsForUser(targetClient.Username);
+
         if (IsAdmin(username))
         {
             SendErr(ws, "Cannot kick the admin user.");
@@ -269,6 +272,8 @@ static partial class TCPServer
             SendErr(ws, "Cannot ban the admin user.");
             return;
         }
+
+        DeleteAllSessionsForUser(username); // also covers a user who is offline
 
         // Add to banned users list
         lock (bannedUsers)
