@@ -20,10 +20,12 @@
       <div class="login-field">
         <label for="user">Username</label>
         <input id="user" autocomplete="username" autocapitalize="off" spellcheck="false">
+        <ul class="rules" id="userRules" aria-live="polite" hidden></ul>
       </div>
       <div class="login-field">
         <label for="pass">Password</label>
         <input id="pass" type="password" autocomplete="current-password">
+        <ul class="rules" id="passRules" aria-live="polite" hidden></ul>
       </div>
       <div class="login-field" id="setupField" hidden>
         <label for="setupToken">Setup token (from server log)</label>
@@ -31,7 +33,8 @@
       </div>
       <div class="login-actions">
         <button class="primary" id="loginBtn" onclick="connect('login')">Login</button>
-        <button id="registerBtn" onclick="connect('register')">Register</button>
+        <button id="registerBtn" onclick="onRegisterClick()">Register</button>
+        <button id="backBtn" onclick="setRegisterMode(false)" hidden>Back to login</button>
         <button class="primary" id="setupBtn" onclick="connect('setup')" hidden>Create admin</button>
       </div>
       <div class="login-status" id="loginStatus"></div>
@@ -137,10 +140,12 @@
       <div class="login-field">
         <label for="pwNew">New password</label>
         <input id="pwNew" type="password" autocomplete="new-password">
+        <ul class="rules" id="pwNewRules" aria-live="polite"></ul>
       </div>
       <div class="login-field">
         <label for="pwConfirm">Confirm new password</label>
         <input id="pwConfirm" type="password" autocomplete="new-password">
+        <ul class="rules" id="pwConfirmRules" aria-live="polite"></ul>
       </div>
       <div class="login-actions">
         <button onclick="closePasswordModal()">Cancel</button>

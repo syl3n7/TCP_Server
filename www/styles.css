@@ -82,6 +82,18 @@ body {
   margin-bottom: 14px;
 }
 
+.rules {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.rules li::before { content: '✗ '; }
+.rules li.bad { color: #f87171; }
+.rules li.ok { color: #4ade80; }
+.rules li.ok::before { content: '✓ '; }
+
 .login-actions {
   display: flex;
   gap: 10px;

@@ -1054,6 +1054,7 @@ function openPasswordModal() {
   const st = document.getElementById('pwStatus');
   st.textContent = '';
   st.className = 'login-status';
+  checkNewPassword();
   document.getElementById('passwordModal').hidden = false;
   document.getElementById('pwOld').focus();
 }
@@ -1180,6 +1181,7 @@ document.addEventListener('keydown', e => {
 });
 document.getElementById('pass').addEventListener('keydown', e => {
   if (e.key === 'Enter') {
+    if (registerMode) return onRegisterClick();
     connect(setupRequired ? 'setup' : 'login', { user: document.getElementById('user').value, pass: document.getElementById('pass').value });
   }
 });
@@ -1188,14 +1190,70 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !document.getElementById('passwordModal').hidden) closePasswordModal();
 });
 
-/* ---------- first-run setup ---------- */
-function setSetupMode(on) {
-  setupRequired = on;
-  document.getElementById('setupField').hidden = !on;
-  document.getElementById('setupBtn').hidden = !on;
-  document.getElementById('loginBtn').hidden = on;
-  document.getElementById('registerBtn').hidden = on;
+/* ---------- first-run setup, register mode, live checks ---------- */
+// Mirrors TCPServer.Validation.cs; the server stays the authority
+const usernameRules = [
+  ['3-32 characters', v => v.length >= 3 && v.length <= 32],
+  ["Only letters (no accents), digits, _ . -", v => /^[A-Za-z0-9_.-]+$/.test(v)],
+];
+const passwordRules = [
+  ['8-128 characters', v => v.length >= 8 && v.length <= 128],
+  ["No ':'", v => v.length > 0 && !v.includes(':')],
+  ['No space at start or end', v => v.length > 0 && v === v.trim()],
+];
+let registerMode = false;
+
+function showRules(id, rules, value) {
+  const list = document.getElementById(id);
+  list.replaceChildren(...rules.map(([label, test]) => {
+    const li = document.createElement('li');
+    li.textContent = label;
+    li.className = test(value) ? 'ok' : (value ? 'bad' : '');
+    return li;
+  }));
+  return rules.every(([, test]) => test(value));
 }
+
+function checkNewAccount() {
+  const creating = registerMode || setupRequired;
+  document.getElementById('userRules').hidden = !creating;
+  document.getElementById('passRules').hidden = !creating;
+  const userOk = showRules('userRules', usernameRules, document.getElementById('user').value.trim());
+  const passOk = showRules('passRules', passwordRules, document.getElementById('pass').value);
+  const valid = userOk && passOk;
+  document.getElementById('registerBtn').disabled = registerMode && !valid;
+  document.getElementById('setupBtn').disabled = !valid;
+  return valid;
+}
+
+function updateLoginMode() {
+  document.getElementById('setupField').hidden = !setupRequired;
+  document.getElementById('setupBtn').hidden = !setupRequired;
+  document.getElementById('loginBtn').hidden = setupRequired || registerMode;
+  document.getElementById('registerBtn').hidden = setupRequired;
+  document.getElementById('registerBtn').textContent = registerMode ? 'Create account' : 'Register';
+  document.getElementById('registerBtn').classList.toggle('primary', registerMode);
+  document.getElementById('backBtn').hidden = setupRequired || !registerMode;
+  checkNewAccount();
+}
+
+function setSetupMode(on) { setupRequired = on; registerMode = false; updateLoginMode(); }
+function setRegisterMode(on) { registerMode = on; updateLoginMode(); }
+function onRegisterClick() {
+  if (!registerMode) return setRegisterMode(true);
+  if (checkNewAccount()) connect('register');
+}
+
+function checkNewPassword() {
+  const pw = document.getElementById('pwNew').value;
+  showRules('pwNewRules', passwordRules, pw);
+  showRules('pwConfirmRules', [['Passwords match', v => v.length > 0 && v === pw]],
+    document.getElementById('pwConfirm').value);
+}
+
+['user', 'pass'].forEach(id => document.getElementById(id).addEventListener('input', checkNewAccount));
+['pwNew', 'pwConfirm'].forEach(id => document.getElementById(id).addEventListener('input', checkNewPassword));
+
 fetch('/setup-status', { cache: 'no-store' })
   .then(r => r.json())
   .then(s => setSetupMode(!!s.required))
