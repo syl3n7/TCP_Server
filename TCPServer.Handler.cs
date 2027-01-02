@@ -250,6 +250,7 @@ static partial class TCPServer
                     var sess = GetSession(token);
                     if (sess != null)
                     {
+                        TouchSession(token);
                         isAuthenticated = true;
                         username = sess.Username;
 
@@ -586,6 +587,7 @@ static partial class TCPServer
             }
 
             if (clientInfo != null) BroadcastPresence(clientInfo.Username, false);
+            TouchSession(clientInfo?.SessionToken); // idle time counts from disconnect
             lock (clientLock) { clients.Remove(tcpClient); }
             // Only log disconnects for real WebSocket clients (not health-check GETs)
             if (ws != null)
